@@ -44,7 +44,8 @@ fn parse_mode(value: Option<&str>, backend: Option<&str>) -> Mode {
 }
 
 fn parse_with_fg(value: Option<&str>) -> bool {
-    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    // Opt-in only: absence means off, so Frame Warp never runs alongside FG by accident.
+    value.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 fn parse_parallax(value: Option<&str>) -> bool {
@@ -88,7 +89,7 @@ fn mode() -> Mode {
     })
 }
 
-/// Whether Frame Warp runs alongside native Frame Generation (`LARP_FRAME_WARP_WITH_FG`, default on).
+/// Whether Frame Warp runs alongside native Frame Generation (`LARP_FRAME_WARP_WITH_FG`, default off / opt-in).
 #[inline]
 pub fn with_fg() -> bool {
     static WITH_FG: OnceLock<bool> = OnceLock::new();
@@ -1134,7 +1135,7 @@ mod tests {
         assert_eq!(parse_mode_with_alias(None, Some("1"), None), Mode::Native);
         assert_eq!(parse_mode_with_alias(Some("off"), Some("1"), None), Mode::Off);
         assert_eq!(parse_mode_with_alias(Some(""), Some("ngx"), None), Mode::Ngx);
-        assert!(parse_with_fg(None));
+        assert!(!parse_with_fg(None));
         assert!(parse_with_fg(Some("1")));
         assert!(!parse_with_fg(Some("0")));
         assert!(!parse_with_fg(Some("off")));

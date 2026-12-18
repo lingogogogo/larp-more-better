@@ -1157,6 +1157,15 @@ pub fn evaluate_guardrails(
     out
 }
 
+/// The Frame Warp + frame generation conflict that must be resolved before
+/// launch. The GUI shows it (now always visible at the top of Graphics) and
+/// launch::prepare refuses to start until it is fixed or explicitly bypassed.
+pub fn blocking_conflict(root: &Path, cfg: &LmbConfig, hw: &discover::Hardware) -> Option<Guardrail> {
+    evaluate_guardrails(root, cfg, hw)
+        .into_iter()
+        .find(|guard| guard.id == "fg.warp" && guard.severity == GuardrailSeverity::Conflict)
+}
+
 // ---------------------------------------------------------------------------
 // Dynamic Cache Path Resolution, Migration, Clear & Move
 // ---------------------------------------------------------------------------
@@ -2521,4 +2530,20 @@ fn option_domains_and_overrides() -> Result<()> {
     );
     assert!(warnings.iter().any(|s| s.contains("LARP_UNKNOWN")));
     Ok(())
+}
+
+#[test]
+fn frame_warp_fg_conflict_blocks_until_disabled_or_explicitly_bypassed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = LmbConfig::default();
+    cfg.graphics.frame_warp = "on".into();
+    cfg.graphics.frame_generation = "2x".into();
+    cfg.graphics.frame_warp_with_fg = false;
+    let hw = discover::Hardware::default();
+    assert!(blocking_conflict(d.path(), &cfg, &hw).is_some(), "unresolved conflict must block launch");
+    cfg.graphics.frame_generation = "off".into();
+    assert!(blocking_conflict(d.path(), &cfg, &hw).is_none());
+    cfg.graphics.frame_generation = "6x".into();
+    cfg.graphics.frame_warp_with_fg = true;
+    assert!(blocking_conflict(d.path(), &cfg, &hw).is_none(), "explicit bypass is allowed");
 }

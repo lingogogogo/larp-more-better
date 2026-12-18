@@ -457,6 +457,9 @@ fn prepare(
         let _ = preflight::run_health_checks(root, &cfg, &hw, None);
 
         let host = frontier::Host::probe(root, cfg.effective_console() == "series-s", hw.clone());
+        if let Some(conflict) = frontier::blocking_conflict(root, &cfg, &hw) {
+            anyhow::bail!("Settings conflict: {} — {}", conflict.title, conflict.detail);
+        }
         let (vars, mut warnings) = frontier::v07_env(root, &cfg, &host)?;
         warnings.extend(mig.warnings);
         crate::nvidia::check_v07(root, &cfg, &hw)?;

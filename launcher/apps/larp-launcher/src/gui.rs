@@ -885,12 +885,14 @@ impl AppState {
     pub(crate) fn items(&self) -> Vec<Item> {
         let mut out = vec![];
         for &section in self.sections() {
+            // Keep the conflict card visible at the top of Graphics even when
+            // the Advanced section is collapsed, so PLAY can never hide it.
+            if section == Section::Core && self.warp_conflict() {
+                out.push(Item::Warp);
+            }
             out.push(Item::Head(section));
             if section == Section::Advanced && !self.advanced {
                 continue;
-            }
-            if section == Section::Advanced && self.warp_conflict() {
-                out.push(Item::Warp);
             }
             out.extend(
                 ROWS.iter()

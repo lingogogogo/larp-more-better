@@ -1015,7 +1015,10 @@ fn frame_warp_conflict_offers_both_fixes() -> Result<()> {
         frame(&mut a)?;
         assert!(a.warp_conflict());
     }
-    assert!(!a.items().contains(&Item::Warp));
+    assert!(
+        a.items().contains(&Item::Warp),
+        "conflict card must stay visible while Advanced is collapsed"
+    );
     a.focus = ADV_TOGGLE;
     a.reveal = true;
     frame(&mut a)?;
