@@ -2663,6 +2663,107 @@ fn sweep_table_incremental(
     swept
 }
 
+fn kept_placed_in(kept: &Kept, heaps: &[usize]) -> bool {
+    let in_heaps = |res: &ID3D12Resource| {
+        crate::poolheap::heap_of(res).is_some_and(|heap| heaps.contains(&heap))
+    };
+    if kept.staged.resource.as_ref().is_some_and(in_heaps) {
+        return true;
+    }
+    match &kept.target {
+        KeptTarget::None => false,
+        KeptTarget::Buffer((shadow, _, _)) => in_heaps(&shadow.buffer),
+        KeptTarget::Texture(tex) => tex.texture.side.copy.as_ref().is_some_and(|copy| in_heaps(&copy.texture)),
+    }
+}
+
+/// Immediately evicts staged views (`TABLE`, `PLACED_TABLE`, `SHARED`) holding
+/// resources placed in any replaced alias-pool heap in `heaps`, and rotates
+/// producer `Mine` frame sets so replaced 600+ MB alias pools are not retained
+/// for 16+ frames during low-FPS upscaler mode switches. Returns the number of
+/// staged views/sets retired.
+pub(crate) fn purge_placed_in(heaps: &[usize]) -> usize {
+    if heaps.is_empty() {
+        return 0;
+    }
+    let mut retired: Vec<Ended> = Vec::new();
+    for (table, ranged, let_go) in [
+        (&TABLE, &RANGED, N::LetGo),
+        (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced),
+    ] {
+        for (p, page_cell) in table.0.iter().enumerate() {
+            let Some(page) = page_cell.get() else { continue };
+            for (n, e) in page.iter().enumerate() {
+                if e.used.load(Relaxed) == 0 && e.key.load(Acquire) == 0 {
+                    continue;
+                }
+                let Ok(mut held) = e.kept.try_lock() else { continue };
+                let matches = held.as_ref().is_some_and(|kept| kept_placed_in(kept, heaps));
+                if !matches {
+                    continue;
+                }
+                if e.key.swap(0, AcqRel) != 0 {
+                    moved_now();
+                }
+                e.used.store(0, Relaxed);
+                e.view.store(std::ptr::null_mut(), Release);
+                if let Some(kept) = held.take() {
+                    count(let_go);
+                    if kept.range.is_some()
+                        && let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                    {
+                        ranged.remove((p * PAGE + n) as u32);
+                    }
+                    retired.push(Ended::Kept(kept));
+                }
+            }
+        }
+    }
+    for shared in &SHARED {
+        let mut gone: Vec<Arc<Kept>> = Vec::new();
+        let mut unindexed: Vec<Arc<Kept>> = Vec::new();
+        if let Some(shared) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let matched: Vec<u64> = shared
+                .iter()
+                .filter(|(_, view)| kept_placed_in(view, heaps))
+                .map(|(key, _)| *key)
+                .collect();
+            gone.extend(matched.iter().filter_map(|key| shared.remove(key)));
+            if gone.iter().any(|view| view.range.is_some())
+                && let Some(ranged) = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
+                unindexed.extend(
+                    gone.iter()
+                        .filter(|view| view.range.is_some())
+                        .filter_map(|view| ranged.remove(view.key)),
+                );
+            }
+            if !gone.is_empty() {
+                count_n(N::LetGoPlaced, gone.len() as u64);
+            }
+        }
+        retired.extend(gone.into_iter().map(Ended::Kept));
+        drop(unindexed);
+    }
+    let purged_views = retired.len();
+    if !retired.is_empty() {
+        retire_all(retired);
+    }
+    // Rotate active producer frame sets so `Framed` caches immediately release
+    // any old alias-pool buffer references instead of waiting 4 * SWEEP_FRAMES.
+    let frame = crate::frame::current();
+    let mut rotated = 0usize;
+    let mines = MINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for mine in mines {
+        let Ok(mut mine) = mine.try_lock() else { continue };
+        if mine.made != 0 {
+            mine.next_set(frame);
+            rotated += 1;
+        }
+    }
+    purged_views + rotated
+}
+
 /// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
