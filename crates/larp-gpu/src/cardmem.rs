@@ -515,6 +515,7 @@ fn trim_spill_caches() {
     crate::mips::trim_kept_if_tight();
     crate::heaps::trim_idle();
     crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
+    crate::untile_sw4kb::trim_scratch_pool();
 }
 
 struct SpillTrimRunning;

@@ -1895,46 +1895,120 @@ fn fg_spin_margin() -> Duration {
     })
 }
 
-struct PacerTimer(windows_sys::Win32::Foundation::HANDLE);
+/// Computes `(sleep_duration, should_spin_tail)` for [`PacerTimer::wait`].
+/// When `allow_spin` is `false`, never subtracts `spin_margin` and never spins,
+/// preventing `THREAD_PRIORITY_HIGHEST` busy-loops on short sleeps.
+#[inline]
+fn pacer_wait_plan(duration: Duration, spin_margin: Duration, allow_spin: bool) -> (Duration, bool) {
+    if !allow_spin {
+        return (duration, false);
+    }
+    (duration.saturating_sub(spin_margin), true)
+}
+
+/// Converts a positive sleep duration into negative 100 ns relative ticks for
+/// Win32 `SetWaitableTimer`, saturating safely without lossy casts.
+#[inline]
+fn waitable_timer_ticks(sleep: Duration) -> i64 {
+    let ticks = i64::try_from(sleep.as_nanos() / 100).unwrap_or(i64::MAX).max(1);
+    -ticks
+}
+
+struct PacerTimer {
+    timer: windows_sys::Win32::Foundation::HANDLE,
+    /// Auto-reset Win32 event armed with `ID3D12Fence::SetEventOnCompletion` for
+    /// zero-CPU GPU anchor waits.
+    fence_event: windows_sys::Win32::Foundation::HANDLE,
+}
 
 impl PacerTimer {
     fn new() -> Option<Self> {
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::*;
-        // SAFETY: unnamed, auto-reset timer without custom security attributes.
-        let handle = unsafe {
-            CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
-        };
-        (!handle.is_null()).then_some(Self(handle))
+        // SAFETY: unnamed, auto-reset high-resolution timer and fence event.
+        unsafe {
+            let timer = CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            );
+            if timer.is_null() {
+                return None;
+            }
+            let fence_event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+            if fence_event.is_null() {
+                let _ = CloseHandle(timer);
+                return None;
+            }
+            Some(Self { timer, fence_event })
+        }
     }
 
-    fn wait(&self, deadline: Instant, wake: usize) {
+    fn wait(&self, deadline: Instant, wake: usize, allow_spin: bool) {
         use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{INFINITE, SetWaitableTimer, WaitForMultipleObjects};
         let duration = deadline.saturating_duration_since(Instant::now());
-        let spin = fg_spin_margin();
-        let sleep = duration.saturating_sub(spin);
+        let (sleep, spin_tail) = pacer_wait_plan(duration, fg_spin_margin(), allow_spin);
         if !sleep.is_zero() {
-            let ticks = -((sleep.as_nanos() / 100).max(1) as i64);
+            let ticks = waitable_timer_ticks(sleep);
             // SAFETY: the relative due time and both handles remain valid for the wait.
             unsafe {
-                if SetWaitableTimer(self.0, &ticks, 0, None, std::ptr::null(), 0) == 0 {
+                if SetWaitableTimer(self.timer, &ticks, 0, None, std::ptr::null(), 0) == 0 {
                     std::thread::sleep(sleep);
-                } else if WaitForMultipleObjects(2, [self.0, wake as HANDLE].as_ptr(), 0, INFINITE) != WAIT_OBJECT_0 {
+                } else if WaitForMultipleObjects(2, [self.timer, wake as HANDLE].as_ptr(), 0, INFINITE) != WAIT_OBJECT_0
+                {
                     return;
                 }
             }
         }
-        // Instant is backed by QPC on Windows.
-        while Instant::now() < deadline {
-            std::hint::spin_loop();
+        if spin_tail {
+            // Instant is backed by QPC on Windows.
+            while Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
         }
+    }
+
+    /// Blocks with zero CPU usage until `fence` reaches `target`, `deadline`
+    /// elapses, or `wake` is signalled by a new title present.
+    fn wait_fence(&self, fence: &ID3D12Fence, target: u64, deadline: Instant, wake: usize) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Threading::{INFINITE, ResetEvent, SetWaitableTimer, WaitForMultipleObjects};
+        // SAFETY: live D3D12 fence.
+        let completed = unsafe { fence.GetCompletedValue() };
+        if completed == u64::MAX || completed >= target {
+            return;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return;
+        }
+        let ticks = waitable_timer_ticks(rem);
+        // SAFETY: clear any stale completion from an earlier timed-out anchor wait
+        // before arming `SetEventOnCompletion` (which immediately signals if `target`
+        // already passed), then sleep until fence completion, timeout, or `wake`.
+        unsafe {
+            let _ = ResetEvent(self.fence_event);
+            let armed = fence.SetEventOnCompletion(target, windows::Win32::Foundation::HANDLE(self.fence_event)).is_ok();
+            if armed && SetWaitableTimer(self.timer, &ticks, 0, None, std::ptr::null(), 0) != 0 {
+                let handles = [self.fence_event, self.timer, wake as HANDLE];
+                let _ = WaitForMultipleObjects(3, handles.as_ptr(), 0, INFINITE);
+                return;
+            }
+        }
+        // Fallback if SetEventOnCompletion or SetWaitableTimer fails: bounded sleep without spin.
+        self.wait(Instant::now() + rem.min(Duration::from_micros(500)), wake, false);
     }
 }
 
 impl Drop for PacerTimer {
     fn drop(&mut self) {
-        // SAFETY: this is the timer's only owner.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        // SAFETY: this is the sole owner of both handles.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.fence_event);
+            windows_sys::Win32::Foundation::CloseHandle(self.timer);
+        }
     }
 }
 
@@ -2409,6 +2483,23 @@ impl Presenting {
         Some(Some(cadence_due(self.cadence, made, front.shown.nth(batch.last), batch.last, batch.step, batch.by)))
     }
 
+    /// The GPU fence and value the front waiting picture is still waiting for,
+    /// when the pacer is polling for it. Used to replace the 250 µs high-priority
+    /// poll with a zero-CPU `SetEventOnCompletion` wait.
+    fn pending_fence(&self) -> Option<(ID3D12Fence, u64)> {
+        let front = *self.waiting.front()?;
+        let batch = self.batches[front.slot].as_ref()?;
+        if batch.made.is_some() {
+            return None;
+        }
+        // SAFETY: live fence.
+        let completed = unsafe { self.fence.GetCompletedValue() };
+        if completed == u64::MAX || completed >= batch.eval {
+            return None;
+        }
+        Some((self.fence.clone(), batch.eval))
+    }
+
     fn show_now(&mut self, host: &Host, slot: usize) {
         self.show(host, slot, Shown::Kept);
         let now = Instant::now();
@@ -2458,20 +2549,20 @@ impl Presenting {
         let on_present_queue = has_pq && !crate::present_queue::fallback_forced();
         // When the swap chain lives on PresentQueue and `fallback` routes FG lists
         // onto GRAPHICS, render strictly into `staging` (NEVER the DXGI back buffer!)
-        // and verify `before_copy` + `staging` BEFORE recording any GPU work.
+        // and acquire + wait on the double-buffered staging slot BEFORE recording.
         let staged = if let Some(own) = own_pq.as_deref()
             && !on_present_queue
         {
-            if !host.with_queue(crate::queues::GRAPHICS, |g| own.before_copy(g)) {
-                crate::pacing::unpaced!(warn, "frame generation: skipping show (PresentQueue before_copy failed or quarantined)");
-                self.restore_warp(slot, warp_batch);
-                return;
-            }
-            let Some(staging) = own.staging(&host.device, &buffer) else {
-                crate::pacing::unpaced!(warn, "frame generation: skipping show (staging allocation failed for PresentQueue fallback)");
+            let Some((staging, wait_fence)) = own.next_staging(&host.device, &buffer) else {
+                crate::pacing::unpaced!(warn, "frame generation: skipping show (staging allocation failed or quarantined for PresentQueue fallback)");
                 self.restore_warp(slot, warp_batch);
                 return;
             };
+            if wait_fence != 0 && !host.with_queue(crate::queues::GRAPHICS, |g| own.wait_staging(g, wait_fence)) {
+                crate::pacing::unpaced!(warn, "frame generation: skipping show (PresentQueue wait_staging failed or quarantined)");
+                self.restore_warp(slot, warp_batch);
+                return;
+            }
             Some(staging)
         } else {
             None
@@ -5105,7 +5196,7 @@ fn pacer() {
     let wait = |guard: std::sync::MutexGuard<'static, Option<Presenting>>, deadline: Instant, allow_spin: bool| {
         if let Some(timer) = &timer {
             drop(guard);
-            timer.wait(deadline, wake);
+            timer.wait(deadline, wake, allow_spin);
             held(&PRESENTING)
         } else {
             wait_without_timer(
@@ -5124,7 +5215,20 @@ fn pacer() {
         let next = presenting.as_mut().and_then(Presenting::next_due);
         presenting = match next {
             None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
-            Some(None) => wait(presenting, Instant::now() + MADE_POLL, false),
+            Some(None) => {
+                if let Some(timer) = &timer {
+                    if let Some((fence, target)) = presenting.as_ref().and_then(Presenting::pending_fence) {
+                        drop(presenting);
+                        timer.wait_fence(&fence, target, Instant::now() + MADE_POLL, wake);
+                        held(&PRESENTING)
+                    } else {
+                        // The fence completed between next_due() and pending_fence(): re-evaluate now.
+                        presenting
+                    }
+                } else {
+                    wait(presenting, Instant::now() + MADE_POLL, false)
+                }
+            }
             Some(Some(at)) if at > Instant::now() => wait(presenting, at, true),
             Some(Some(at)) => {
                 if let Some(p) = presenting.as_mut()
@@ -5839,6 +5943,24 @@ mod pacing_tests {
     fn a_slot_is_reused_a_quarter_step_before_two_intervals_pass() {
         let now = Instant::now();
         assert_eq!(reuse_by(now, us(14_000), us(7_000)), now + us(28_000) - us(1_750));
+    }
+
+    #[test]
+    fn pacer_wait_plan_never_spins_when_disallowed() {
+        use super::{pacer_wait_plan, waitable_timer_ticks};
+        // Disallowed spin (anchor polling / fallback sleep) must sleep the full
+        // duration even when shorter than spin_margin (250 us < 750 us).
+        assert_eq!(
+            pacer_wait_plan(Duration::from_micros(250), Duration::from_micros(750), false),
+            (Duration::from_micros(250), false)
+        );
+        // Allowed spin (final present deadline) subtracts spin_margin and spins tail.
+        assert_eq!(
+            pacer_wait_plan(Duration::from_micros(2000), Duration::from_micros(750), true),
+            (Duration::from_micros(1250), true)
+        );
+        assert_eq!(waitable_timer_ticks(Duration::from_micros(500)), -5_000);
+        assert_eq!(waitable_timer_ticks(Duration::from_nanos(1)), -1);
     }
 
     #[test]
