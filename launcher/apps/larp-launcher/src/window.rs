@@ -27,7 +27,7 @@ use windows::{
         System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::WaitForSingleObject},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
-    core::{HSTRING, Interface, w},
+    core::{HSTRING, Interface, PCWSTR, w},
 };
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 const WM_MOUSELEAVE: u32 = 0x02a3;
@@ -486,10 +486,11 @@ impl Surface {
                 (r.right - r.left).min(area.right - area.left),
                 (r.bottom - r.top).min(area.bottom - area.top),
             );
+            let title = HSTRING::from(larp_ui::i18n::tr("LMB Launcher"));
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("LMB Launcher"),
+                PCWSTR(title.as_ptr()),
                 WS_OVERLAPPEDWINDOW,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,
@@ -685,12 +686,13 @@ impl Surface {
     }
 }
 
-fn folder(hwnd: HWND, title: windows::core::PCWSTR) -> Result<Option<PathBuf>> {
+fn folder(hwnd: HWND, title: &str) -> Result<Option<PathBuf>> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
-        dialog.SetTitle(title)?;
+        let title = HSTRING::from(larp_ui::i18n::tr(title));
+        dialog.SetTitle(PCWSTR(title.as_ptr()))?;
         if let Err(e) = dialog.Show(Some(hwnd)) {
             if e.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(None);
@@ -762,21 +764,21 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
         match effect? {
             Action::None => {}
             Action::Pick => {
-                if let Some(dir) = folder(hwnd, w!("Select game folder"))
+                if let Some(dir) = folder(hwnd, "Select game folder")
                     .context("Could not open folder picker")?
                 {
                     a.choose(dir)?;
                 }
             }
             Action::PickCache => {
-                if let Some(dir) = folder(hwnd, w!("Select shader cache folder"))
+                if let Some(dir) = folder(hwnd, "Select shader cache folder")
                     .context("Could not open folder picker")?
                 {
                     a.choose_cache_dir(dir)?;
                 }
             }
             Action::PickSave => {
-                if let Some(dir) = folder(hwnd, w!("Select a folder with saves"))
+                if let Some(dir) = folder(hwnd, "Select a folder with saves")
                     .context("Could not open folder picker")?
                 {
                     a.import_saves_from(dir)?;
@@ -927,7 +929,7 @@ impl View {
         }
         self.app.log(&format!("Paint failed: {reason}"));
         self.app
-            .toast(format!("Could not draw window · {reason}"), None);
+            .toast(larp_ui::i18n::tf("Could not draw window · {0}", &[&reason]), None);
         self.last_error = Some(reason);
     }
 }

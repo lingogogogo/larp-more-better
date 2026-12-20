@@ -3,6 +3,7 @@ use image::{
     DynamicImage,
     imageops::{self, FilterType},
 };
+use larp_ui::i18n::{tf, tr};
 use larp_launcher::preflight::HealthSeverity;
 
 const WHITE: Rgba = Rgba::hex(0xfffaff);
@@ -44,7 +45,7 @@ fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba) {
     p.text(s, x, y, ty(size), c, false);
 }
 fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
-    let mut t = s.chars().take(150).collect::<String>();
+    let mut t = tr(s).chars().take(150).collect::<String>();
     if p.measure(&t, ty(size), false) > w {
         while p.measure(&t, ty(size), false) > w - 22. && !t.is_empty() {
             t.pop();
@@ -228,16 +229,23 @@ impl AppState {
         }
         let size = if id == PLAY { 25. } else { 16. };
         let t = fit(p, s, r.w - 16., size);
+        let text_center = r.x + r.w * 0.5 + if id == PLAY { 12. } else { 0. };
         p.text_center(
             &t,
-            r.x + r.w * 0.5 + if id == PLAY { 12. } else { 0. },
+            text_center,
             r.y + r.h * 0.5 + size * 0.35,
             ty(size),
             if hot || active { DARK } else { WHITE },
         );
         if id == PLAY {
+            let tw = p.measure(&t, ty(size), false);
             p.shape(
-                Rect::new(r.x + r.w * 0.5 - 53., r.y + r.h * 0.5 - 10., 17., 20.),
+                Rect::new(
+                    text_center - tw * 0.5 - 27.,
+                    r.y + r.h * 0.5 - 10.,
+                    17.,
+                    20.,
+                ),
                 Shape::TriangleRight,
                 DARK,
             );
@@ -363,9 +371,9 @@ impl AppState {
             let msg = if let Some(t) = &self.task {
                 let n = t.progress.load(Ordering::Relaxed);
                 if n == 0 {
-                    format!("{}…", t.label)
+                    format!("{}…", tr(t.label))
                 } else {
-                    format!("{} · {n}", t.label)
+                    format!("{} · {n}", tr(t.label))
                 }
             } else {
                 self.message.clone()
@@ -474,12 +482,12 @@ impl AppState {
         );
     }
     pub(crate) fn subtitle(&self) -> String {
-        let name = match self.selected() {
-            Some(i) => PRESETS[i].1.to_string(),
-            None => "Custom settings".to_string(),
-        };
+        let name = tr(match self.selected() {
+            Some(i) => PRESETS[i].1,
+            None => "Custom settings",
+        });
         let custom = if self.customized() {
-            " · custom changes"
+            tr(" · custom changes")
         } else {
             ""
         };
@@ -573,7 +581,7 @@ impl AppState {
         let (pill, color) = match issues {
             0 => ("All good".to_string(), CYAN),
             1 => ("1 issue".to_string(), AMBER),
-            n => (format!("{n} issues"), AMBER),
+            n => (tf("{0} issues", &[&n.to_string()]), AMBER),
         };
         let pw = p.measure(&pill, ty(14.), false) + 24.;
         let pr = Rect::new(r.right() - pw - 18., r.y + 14., pw, 28.);
@@ -717,7 +725,12 @@ impl AppState {
                     false,
                 );
                 if let Some(dir) = current.filter(|c| !titles.contains(c)) {
-                    let t = fit(p, &format!("Selected · {}", dir.display()), 820., 15.);
+                    let t = fit(
+                        p,
+                        &tf("Selected · {0}", &[&dir.display().to_string()]),
+                        820.,
+                        15.,
+                    );
                     label(p, &t, left + 260., by + 32., 15., CYAN);
                 }
                 self.button(
@@ -736,9 +749,9 @@ impl AppState {
                     .map_or("your".to_string(), readable_mib);
                 label(
                     p,
-                    &format!(
-                        "Recommended for your {gb} GPU: {}",
-                        PRESETS[self.recommended()].1
+                    &tf(
+                        "Recommended for your {0} GPU: {1}",
+                        &[&gb, PRESETS[self.recommended()].1],
                     ),
                     left,
                     y + 256.,
@@ -895,7 +908,7 @@ impl AppState {
         );
         let n = self.advanced_changes();
         if n > 0 {
-            let badge = format!("{n} changed");
+            let badge = tf("{0} changed", &[&n.to_string()]);
             let bw = p.measure(&badge, ty(13.), false) + 20.;
             let br = Rect::new(r.right() - bw - 12., r.y + 6., bw, 24.);
             p.rect(br, AMBER.alpha(0.22), 12.);
@@ -990,7 +1003,7 @@ impl AppState {
             }
             Kind::Text => {
                 let shown = match &typing {
-                    Some(s) => format!("{s}|"),
+                    Some(s) => tf("{0}|", &[s]),
                     None => {
                         let v = (row.get)(&self.cfg);
                         if v.is_empty() { "None".into() } else { v }
@@ -1012,7 +1025,7 @@ impl AppState {
             }
             _ => {
                 let shown = match &typing {
-                    Some(s) => format!("{s}| fps · Enter"),
+                    Some(s) => tf("{0}| fps · Enter", &[s]),
                     None => self.value_label(i),
                 };
                 p.hit(id, Part::Row, r);
@@ -1144,16 +1157,21 @@ impl AppState {
     fn heap_line(&self) -> String {
         match &self.heap {
             Some(r) => match r.state {
-                nv_heap::State::Offer => format!(
-                    "Raise to {} MB{}",
-                    r.target,
-                    r.last_read
-                        .map_or(String::new(), |v| format!(" · now {v} MB"))
+                nv_heap::State::Offer => tf(
+                    "Raise to {0} MB{1}",
+                    &[
+                        &r.target.to_string(),
+                        &r.last_read
+                            .map_or(String::new(), |v| tf(" · now {0} MB", &[&v.to_string()])),
+                    ],
                 ),
                 nv_heap::State::Adequate | nv_heap::State::Verified => {
-                    format!("OK · {} MB", r.last_read.unwrap_or(r.target))
+                    tf(
+                        "OK · {0} MB",
+                        &[&r.last_read.unwrap_or(r.target).to_string()],
+                    )
                 }
-                state => format!("{state:?} · Retry"),
+                state => tf("{0} · Retry", &[tr(&format!("{state:?}"))]),
             },
             None => self.heap_status.clone(),
         }
@@ -1204,7 +1222,10 @@ impl AppState {
             (
                 OVERRIDES,
                 "Developer overrides",
-                format!("{overrides} active · edit [overrides] in lmb.toml"),
+                tf(
+                    "{0} active · edit [overrides] in lmb.toml",
+                    &[&overrides.to_string()],
+                ),
             ),
             (
                 INCLUDE_SAVE,
@@ -1223,16 +1244,23 @@ impl AppState {
         }
         let below = y + 164. + 4. * 118.;
         if self.steam.len() > 1 {
-            let name = format!(
-                "Steam account {} of {}",
-                self.account + 1,
-                self.steam.len()
+            let name = tf(
+                "Steam account {0} of {1}",
+                &[
+                    &(self.account + 1).to_string(),
+                    &self.steam.len().to_string(),
+                ],
             );
             self.button(p, ACCOUNT, Rect::new(x + 48., below, 300., 44.), &name, false);
         }
         self.consent(p, Rect::new(x + 446., below, 382., 46.));
         if let Some(path) = self.last_report.clone() {
-            let t = fit(p, &format!("Last report · {}", path.display()), 860., 15.);
+            let t = fit(
+                p,
+                &tf("Last report · {0}", &[&path.display().to_string()]),
+                860.,
+                15.,
+            );
             label(p, &t, x + 48., below + 76., 15., SUB);
             self.button(
                 p,
@@ -1304,7 +1332,7 @@ impl AppState {
                 p,
                 OLD_CACHE,
                 Rect::new(x + 48., y + 430., 560., 50.),
-                &format!("Delete old shader cache · {name}"),
+                &tf("Delete old shader cache · {0}", &[&name]),
                 false,
             );
         }
@@ -1326,11 +1354,13 @@ impl AppState {
         for (i, src) in sources.iter().take(4).enumerate() {
             let r = Rect::new(x + 48., y + 204. + i as f32 * 60., 1184., 52.);
             boxy(p, r, PANEL.with_alpha(235));
-            let line = format!(
-                "{} · {} saves · {}",
-                src.label,
-                src.slot_count,
-                legacy_cache::readable(src.total_bytes)
+            let line = tf(
+                "{0} · {1} saves · {2}",
+                &[
+                    src.label.as_str(),
+                    &src.slot_count.to_string(),
+                    &legacy_cache::readable(src.total_bytes),
+                ],
             );
             let t = fit(p, &line, 980., 16.);
             label(p, &t, r.x + 18., r.y + 32., 16., WHITE);
@@ -1504,7 +1534,7 @@ impl AppState {
         label(p, &t, x + 48., y + 180., 32., WHITE);
         label(
             p,
-            &format!("Exit code {}", diag.code_hex),
+            &tf("Exit code {0}", &[&diag.code_hex]),
             x + 48.,
             y + 214.,
             16.,
@@ -1522,7 +1552,10 @@ impl AppState {
                 .collect::<Vec<_>>()
                 .join("  ");
             if diag.faulting_pipelines.len() > 4 {
-                shown.push_str(&format!("  +{} more", diag.faulting_pipelines.len() - 4));
+                shown.push_str(&tf(
+                    "  +{0} more",
+                    &[&(diag.faulting_pipelines.len() - 4).to_string()],
+                ));
             }
             p.text(&shown, x + 48., top + 26., ty(15.), WHITE, true);
             top += 56.;

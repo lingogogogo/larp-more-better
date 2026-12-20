@@ -7,6 +7,7 @@ use larp_launcher::{
 use larp_settings::{legacy, lmb_config::LmbConfig};
 use larp_ui::{
     hits::{HitMap, Part},
+    i18n::{tf, tr},
     motion::Spring,
     primitives::{FramePacket, OutputSpec, Rect, SLOT_MIDDLE, Shape},
     raster::Image,
@@ -403,7 +404,7 @@ impl AppState {
         let verified = discover::verify(&root);
         let (release, banner) = match verified {
             Ok(r) => (Some(r), None),
-            Err(e) => (None, Some(format!("Read only · {e:#}"))),
+            Err(e) => (None, Some(tf("Read only · {0}", &[&format!("{e:#}")]))),
         };
         let version = release
             .as_ref()
@@ -551,7 +552,9 @@ impl AppState {
                 })
             }) {
                 Ok(p) => s.probe = Some(p),
-                Err(e) => s.heap_status = format!("Cannot start NVIDIA profile check · {e}"),
+                Err(e) => {
+                    s.heap_status = tf("Cannot start NVIDIA profile check · {0}", &[&e.to_string()])
+                }
             }
         }
         if !smoke && s.probe.is_none() {
@@ -582,7 +585,7 @@ impl AppState {
             Err(e) => {
                 self.log(&format!("lmb.toml unavailable: {e:#}"));
                 if self.banner.is_none() {
-                    self.banner = Some(format!("Settings unavailable · {e:#}"));
+                    self.banner = Some(tf("Settings unavailable · {0}", &[&format!("{e:#}")]));
                 }
             }
         }
@@ -786,7 +789,7 @@ impl AppState {
                 } else if self.external {
                     "Could not save · lmb.toml changed outside the launcher".into()
                 } else {
-                    format!("Could not save lmb.toml · {reason}")
+                    tf("Could not save lmb.toml · {0}", &[&reason])
                 });
                 Err(e.context("Could not save changes"))
             }
@@ -799,7 +802,9 @@ impl AppState {
                 self.cfg = cfg;
                 self.save_error = None;
             }
-            Err(e) => self.save_error = Some(format!("Could not read lmb.toml · {e:#}")),
+            Err(e) => {
+                self.save_error = Some(tf("Could not read lmb.toml · {0}", &[&format!("{e:#}")]))
+            }
         }
         self.pending = None;
         self.external = false;
@@ -842,7 +847,7 @@ impl AppState {
     }
     fn preset(&mut self, i: usize) -> Result<()> {
         let (key, name, _) = PRESETS[i];
-        self.save_now(&format!("{name} applied"), |c| c.apply_profile(key))
+        self.save_now(&tf("{0} applied", &[tr(name)]), |c| c.apply_profile(key))
     }
     fn visible(&self, i: usize) -> bool {
         let key = ROWS[i].key;
@@ -943,7 +948,7 @@ impl AppState {
     }
     fn set_row(&mut self, i: usize, v: &str) -> Result<()> {
         let row = ROWS[i];
-        let note = format!("{} · {}", row.title, row.label(v));
+        let note = tf("{0} · {1}", &[tr(row.title), tr(&row.label(v))]);
         self.edit(&note, |c| {
             if row.key == "frame_rate" && c.display.frame_pacing == "auto_vrr" {
                 c.set_frame_pacing("manual");
@@ -1119,7 +1124,7 @@ impl AppState {
                 Ok(r) => self.heap = Some(r),
                 Err(e) => {
                     self.log(&format!("NVIDIA profile check failed: {e:#}"));
-                    self.heap_status = format!("Profile check failed · {e:#}")
+                    self.heap_status = tf("Profile check failed · {0}", &[&format!("{e:#}")])
                 }
             }
             self.start_health();
@@ -1167,9 +1172,9 @@ impl AppState {
         };
         match job {
             Job::Cleaned(bytes) => self.toast(
-                format!(
-                    "Freed {} from old v0.5 shader cache",
-                    legacy_cache::readable(bytes)
+                tf(
+                    "Freed {0} from old v0.5 shader cache",
+                    &[&legacy_cache::readable(bytes)],
                 ),
                 None,
             ),
@@ -1179,12 +1184,22 @@ impl AppState {
                 self.toast("Added to Steam · Start Steam again".into(), None)
             }
             Job::Report(p) => {
-                self.toast(format!("Report saved · {}", p.display()), None);
+                self.toast(
+                    tf("Report saved · {0}", &[&p.display().to_string()]),
+                    None,
+                );
                 self.last_report = Some(p.clone());
                 return Ok(Action::Reveal(p));
             }
             Job::Heap(r) => {
-                self.toast(format!("NVIDIA shader heap · {:?}", r.state), None);
+                self.toast(
+                    format!(
+                        "{} · {}",
+                        tr("NVIDIA shader heap"),
+                        tr(&format!("{:?}", r.state))
+                    ),
+                    None,
+                );
                 self.heap = Some(r)
             }
             Job::Updated(r) => {
@@ -1193,31 +1208,37 @@ impl AppState {
                 }
                 self.update = None;
                 self.toast(
-                    format!(
-                        "Updated {} files · saves and lmb.toml kept · Restart the launcher",
-                        r.files_updated
+                    tf(
+                        "Updated {0} files · saves and lmb.toml kept · Restart the launcher",
+                        &[&r.files_updated.to_string()],
                     ),
                     None,
                 )
             }
             Job::Cache(bytes) => self.toast(
-                format!("Shader cache cleared · {}", legacy_cache::readable(bytes)),
+                tf(
+                    "Shader cache cleared · {0}",
+                    &[&legacy_cache::readable(bytes)],
+                ),
                 None,
             ),
             Job::OldCache(bytes) => {
                 self.cfg.meta.old_cache_dir.clear();
                 self.save_quietly("Old shader cache deleted");
                 self.toast(
-                    format!("Old shader cache deleted · {}", legacy_cache::readable(bytes)),
+                    tf(
+                        "Old shader cache deleted · {0}",
+                        &[&legacy_cache::readable(bytes)],
+                    ),
                     None,
                 )
             }
             Job::Imported(r) => {
                 self.refresh_saves();
                 self.toast(
-                    format!(
-                        "Copied {} save files · {} kept",
-                        r.copied_files, r.skipped_existing
+                    tf(
+                        "Copied {0} save files · {1} kept",
+                        &[&r.copied_files.to_string(), &r.skipped_existing.to_string()],
                     ),
                     None,
                 )
@@ -1226,7 +1247,7 @@ impl AppState {
                 self.refresh_saves();
                 self.toast(
                     match dir {
-                        Some(d) => format!("Saves backed up · {}", d.display()),
+                        Some(d) => tf("Saves backed up · {0}", &[&d.display().to_string()]),
                         None => "No saves to back up yet".into(),
                     },
                     None,
@@ -1292,7 +1313,13 @@ impl AppState {
     fn optional_failed(&mut self, e: anyhow::Error) {
         self.first_steam = false;
         self.close_steam = false;
-        self.toast(format!("Play now · Retry in Tools · {e:#}"), None);
+        self.toast(
+            tf(
+                "Play now · Retry in Tools · {0}",
+                &[&format!("{e:#}")],
+            ),
+            None,
+        );
     }
     pub fn closing(&mut self) {
         self.cleanup.cancel();
@@ -1385,7 +1412,10 @@ impl AppState {
                 let merged = preflight::apply_skip_pipelines(&root, &hashes)?;
                 self.reload_cfg();
                 self.toast(
-                    format!("{} shader pipeline(s) skipped next launch", merged.len()),
+                    tf(
+                        "{0} shader pipeline(s) skipped next launch",
+                        &[&merged.len().to_string()],
+                    ),
                     None,
                 );
             }
@@ -1402,7 +1432,10 @@ impl AppState {
                     .context("No saved settings to restore yet")?;
                 let id = store::restore(&root, &last.id, false)?;
                 self.reload_cfg();
-                self.toast(format!("Restored settings from {}", last.display_time), id);
+                self.toast(
+                    tf("Restored settings from {0}", &[&last.display_time]),
+                    id,
+                );
             }
             Fix::Report => return self.activate(REPORT, 1, None),
             Fix::Dismiss => {
@@ -1423,7 +1456,7 @@ impl AppState {
         }
         if let Some(reason) = &self.launch_error {
             out.push(Banner {
-                text: format!("Could not start the game · {reason}"),
+                text: tf("Could not start the game · {0}", &[reason]),
                 buttons: vec![(LOGS, "Open logs"), (LAUNCH_DISMISS, "Dismiss")],
                 alert: true,
             });
@@ -1437,10 +1470,9 @@ impl AppState {
         }
         if let Some(q) = &self.quarantine {
             out.push(Banner {
-                text: format!(
-                    "{} old shader file(s) moved to {}",
-                    q.dxil_count,
-                    q.quarantined_to.display()
+                text: tf(
+                    "{0} old shader file(s) moved to {1}",
+                    &[&q.dxil_count.to_string(), &q.quarantined_to.display().to_string()],
                 ),
                 buttons: vec![(QUAR_RESTORE, "Restore shaders")],
                 alert: false,
@@ -1463,9 +1495,9 @@ impl AppState {
             }
             if m.migrated {
                 out.push(Banner {
-                    text: format!(
-                        "Settings moved to lmb.toml · {} kept",
-                        m.migrated_keys.len()
+                    text: tf(
+                        "Settings moved to lmb.toml · {0} kept",
+                        &[&m.migrated_keys.len().to_string()],
                     ),
                     buttons: vec![(MIG_DISMISS, "Dismiss")],
                     alert: false,
@@ -1474,7 +1506,7 @@ impl AppState {
         }
         if let Some(u) = &self.update {
             out.push(Banner {
-                text: format!("{} available", u.tag),
+                text: tf("{0} available", &[&u.tag]),
                 buttons: vec![if u.asset_url.is_some() {
                     (UPDATE_APPLY, "Update & preserve saves/lmb.toml")
                 } else {
@@ -1676,7 +1708,7 @@ impl AppState {
             CACHE_OPEN => {
                 let dir = self.cache_dir();
                 fs::create_dir_all(&dir)
-                    .with_context(|| format!("Cannot open {}", dir.display()))?;
+                    .with_context(|| tf("Cannot open {0}", &[&dir.display().to_string()]))?;
                 return Ok(Action::Open(dir));
             }
             CACHE_CLEAR => {
