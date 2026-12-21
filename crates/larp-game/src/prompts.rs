@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -37,6 +38,10 @@ pub enum Style {
     PlayStation,
     /// Steam Controller and Deck button glyphs in the title icon movie.
     Steam,
+    /// Key caps for the keyboard controls as they act at the wheel: the
+    /// handbrake, horn, lean and pedals take over keys that mean something
+    /// else on foot (`mouse::driving_keys_of`).
+    KeyCapsDriving,
 }
 
 impl Style {
@@ -52,6 +57,7 @@ impl Style {
     ) -> Result<Vec<u8>, Refusal> {
         match self {
             Self::KeyCaps => key_caps(movie, glyph),
+            Self::KeyCapsDriving => key_caps_driving(movie, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
             Self::Steam => steam::steam(movie, glyph),
         }
@@ -257,8 +263,39 @@ pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
 
+/// The controls as they act at the wheel, where the handbrake, horn, lean and
+/// pedals temporarily take over keys that mean something else on foot.
+static DRIVING_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
+
+/// Has the driving key caps label each control from `keys` (see
+/// [`use_bound_keys`]); called once before the icon movie is redrawn.
+pub fn use_driving_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
+    DRIVING_KEYS.set(keys).is_ok()
+}
+
+/// Whether the game is in a keyboard-driven vehicle seat right now. The live
+/// icon movie picks [`Style::KeyCapsDriving`] instead of [`Style::KeyCaps`]
+/// while this is set, so cached prompts follow entering and leaving a car.
+static DRIVING_PROMPTS: AtomicBool = AtomicBool::new(false);
+
+pub fn use_driving_prompts(on: bool) {
+    DRIVING_PROMPTS.store(on, Ordering::Relaxed);
+}
+
+pub fn driving_prompts_active() -> bool {
+    DRIVING_PROMPTS.load(Ordering::Relaxed)
+}
+
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
     labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
+}
+
+fn driving_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    let bound = DRIVING_KEYS
+        .get()
+        .map(Vec::as_slice)
+        .or_else(|| BOUND_KEYS.get().map(Vec::as_slice));
+    labels_for(bound, controls)
 }
 
 /// [`input_labels`] with the bound keys given: with them, a control shows
@@ -511,13 +548,32 @@ pub(crate) fn key_caps(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
+    key_caps_with(movie, glyph, |controls| input_labels(controls))
+}
+
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows hook draws key caps")
+)]
+pub(crate) fn key_caps_driving(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<u8>, Refusal> {
+    key_caps_with(movie, glyph, |controls| driving_labels(controls))
+}
+
+fn key_caps_with(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+    labels: impl Fn(&[PadControl]) -> Option<Vec<&'static str>>,
+) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|&(number, _)| input_labels(controls(number)?))
+        .filter_map(|&(number, _)| labels(controls(number)?))
         .flatten()
         .flat_map(str::chars)
     {
@@ -534,7 +590,7 @@ pub(crate) fn key_caps(
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(*number).and_then(input_labels) else {
+        let Some(keys) = controls(*number).and_then(|controls| labels(controls)) else {
             continue;
         };
         let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
@@ -561,18 +617,31 @@ pub(crate) fn alternate_platform(style: Option<Style>) -> &'static [u8] {
     match style {
         None => b"platform_xbox",
         Some(Style::KeyCaps) => b"platform_keys",
+        Some(Style::KeyCapsDriving) => b"platform_keysdrive",
         Some(Style::PlayStation) => b"platform_ps5x",
         Some(Style::Steam) => b"platform_steam",
     }
 }
 
-pub(crate) const LOOKS: [Option<Style>; 4] = [None, Some(Style::KeyCaps), Some(Style::PlayStation), Some(Style::Steam)];
+pub(crate) const LOOKS: [Option<Style>; 5] = [
+    None,
+    Some(Style::KeyCaps),
+    Some(Style::KeyCapsDriving),
+    Some(Style::PlayStation),
+    Some(Style::Steam),
+];
 
 pub(crate) const LIVE_PLATFORM: &[u8] = b"platform_live";
 
 pub(crate) const LOOK_PROBE: &[u8] = b"larp_look.Current";
 
-pub(crate) const LOOK_MARKERS: [&[u8]; LOOKS.len()] = [b"larp_look.L0", b"larp_look.L1", b"larp_look.L2", b"larp_look.L3"];
+pub(crate) const LOOK_MARKERS: [&[u8]; LOOKS.len()] = [
+    b"larp_look.L0",
+    b"larp_look.L1",
+    b"larp_look.L2",
+    b"larp_look.L3",
+    b"larp_look.L4",
+];
 
 const LIVE_BASE: &[u8] = b"larp_live.LiveIcon";
 
@@ -909,7 +978,10 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_caps_with,
+        key_label, label, labels_for,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -1282,6 +1354,36 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    #[test]
+    fn driving_key_caps_relabel_the_x_icon_without_the_handbrake_key() {
+        let foot = vec![
+            (PadControl::A, vec![0x20, VK_RETURN]),
+            (PadControl::X, vec![0x20, b'X']),
+        ];
+        let drive = vec![
+            (PadControl::A, vec![0x20, VK_RETURN]),
+            (PadControl::X, vec![b'X']),
+        ];
+        let icons = icon_movie(&known_icons());
+        let redraw = |bound: &[(PadControl, Vec<u8>)]| {
+            key_caps_with(&icons, &square, |controls| labels_for(Some(bound), controls))
+                .unwrap()
+        };
+        let before = redraw(&foot);
+        let after = redraw(&drive);
+        let icon_bodies = |movie: &[u8], number: u16| -> Vec<Vec<u8>> {
+            shape_bodies(movie)
+                .into_iter()
+                .filter(|(id, _)| id / 100 == number)
+                .map(|(_, body)| body.to_vec())
+                .collect()
+        };
+        // Icon 32 is X: foot has "SpaceX" (and "Enter" drawn on A), driving
+        // only "X" on X while A keeps the handbrake Space and literal Enter.
+        assert_ne!(icon_bodies(&before, 32), icon_bodies(&after, 32));
+        assert_eq!(icon_bodies(&before, 30), icon_bodies(&after, 30));
     }
 
     fn line(x: i32, y: i32) -> Edge {

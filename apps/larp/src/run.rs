@@ -330,6 +330,7 @@ pub fn run(
             Selection::Stock => 1,
             Selection::Pinned(Style::PlayStation) => 2,
             Selection::Pinned(Style::KeyCaps) => 3,
+            Selection::Pinned(Style::KeyCapsDriving) => 3,
             Selection::Pinned(Style::Steam) => 4,
         };
         larp_game::prompts::hook::set_mode(mode);
@@ -1009,6 +1010,7 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
         },
         style = match style {
             Some(larp_game::prompts::Style::KeyCaps) => "key caps",
+            Some(larp_game::prompts::Style::KeyCapsDriving) => "key caps",
             Some(larp_game::prompts::Style::PlayStation) => "PlayStation",
             Some(larp_game::prompts::Style::Steam) => "Steam",
             None => "Xbox",

@@ -44,6 +44,7 @@ const fn look_code(look: Option<Style>) -> u8 {
     match look {
         None => 0,
         Some(Style::KeyCaps) => 1,
+        Some(Style::KeyCapsDriving) => 1,
         Some(Style::PlayStation) => 2,
         Some(Style::Steam) => 3,
     }

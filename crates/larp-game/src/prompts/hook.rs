@@ -115,11 +115,28 @@ impl From<Looks> for Choice {
                 live: false,
             },
             Looks::Live(pick) => Self {
-                styles: vec![Style::KeyCaps, Style::PlayStation, Style::Steam],
-                pick: Box::new(move || live_style(MODE.load(Ordering::Relaxed), &pick)),
+                styles: vec![
+                    Style::KeyCaps,
+                    Style::KeyCapsDriving,
+                    Style::PlayStation,
+                    Style::Steam,
+                ],
+                pick: Box::new(move || {
+                    lift_keycaps(live_style(MODE.load(Ordering::Relaxed), &pick))
+                }),
                 live: true,
             },
         }
+    }
+}
+
+/// While a keyboard-driven vehicle seat is active, the live picker returns
+/// the driving key caps in place of the on-foot key caps.
+fn lift_keycaps(style: Option<Style>) -> Option<Style> {
+    if style == Some(Style::KeyCaps) && super::driving_prompts_active() {
+        Some(Style::KeyCapsDriving)
+    } else {
+        style
     }
 }
 
@@ -160,6 +177,7 @@ fn choice_code(style: Option<Style>) -> u8 {
     match style {
         None => 0,
         Some(Style::KeyCaps) => 1,
+        Some(Style::KeyCapsDriving) => 4,
         Some(Style::PlayStation) => 2,
         Some(Style::Steam) => 3,
     }
@@ -172,6 +190,7 @@ fn log_choice(style: Option<Style>) {
     match style {
         None => tracing::info!("prompts: the title loads the icon movie with its Xbox pictures"),
         Some(Style::KeyCaps) => tracing::info!("prompts: the title loads the icon movie with key caps"),
+        Some(Style::KeyCapsDriving) => tracing::info!("prompts: the title loads the icon movie with driving key caps"),
         Some(Style::Steam) => tracing::info!("prompts: the title loads the icon movie with Steam glyphs"),
         Some(Style::PlayStation) => {
             tracing::info!("prompts: the title loads the icon movie with PlayStation symbols");
@@ -465,6 +484,10 @@ fn redrawn(
                     bytes = redrawn.len(),
                     "prompts: key caps drawn into the icon movie"
                 ),
+                Style::KeyCapsDriving => tracing::info!(
+                    bytes = redrawn.len(),
+                    "prompts: driving key caps drawn into the icon movie"
+                ),
                 Style::Steam => tracing::info!(bytes = redrawn.len(), "prompts: Steam glyphs drawn into the icon movie"),
                 Style::PlayStation => tracing::info!(
                     bytes = redrawn.len(),
@@ -673,8 +696,9 @@ fn look_index(style: Option<Style>) -> usize {
     match style {
         None => 0,
         Some(Style::KeyCaps) => 1,
-        Some(Style::PlayStation) => 2,
-        Some(Style::Steam) => 3,
+        Some(Style::KeyCapsDriving) => 2,
+        Some(Style::PlayStation) => 3,
+        Some(Style::Steam) => 4,
     }
 }
 
@@ -908,6 +932,7 @@ mod tests {
         let code = match style {
             None => 0,
             Some(Style::KeyCaps) => 1,
+            Some(Style::KeyCapsDriving) => 4,
             Some(Style::PlayStation) => 2,
             Some(Style::Steam) => 3,
         };
@@ -927,11 +952,17 @@ mod tests {
         assert!(
             CHOICE
                 .set(Choice {
-                    styles: vec![Style::KeyCaps, Style::PlayStation, Style::Steam],
+                    styles: vec![
+                        Style::KeyCaps,
+                        Style::KeyCapsDriving,
+                        Style::PlayStation,
+                        Style::Steam,
+                    ],
                     pick: Box::new(|| match WANTED.load(Ordering::Relaxed) {
                         1 => Some(Style::KeyCaps),
                         2 => Some(Style::PlayStation),
                         3 => Some(Style::Steam),
+                        4 => Some(Style::KeyCapsDriving),
                         _ => None,
                     }),
                     live: true,
@@ -992,7 +1023,7 @@ mod tests {
         let live = icon_class(LIVE_PLATFORM, number);
         assert_eq!(redirected(&class).map(<[u8]>::to_vec), Some(live));
         want(Some(Style::PlayStation));
-        assert_eq!(redirected(LOOK_PROBE), Some(LOOK_MARKERS[2]));
+        assert_eq!(redirected(LOOK_PROBE), Some(LOOK_MARKERS[3]));
         want(Some(Style::KeyCaps));
         assert_eq!(redirected(LOOK_PROBE), Some(LOOK_MARKERS[1]));
         want(None);
@@ -1099,5 +1130,18 @@ mod live_mode_tests {
         for (mode, expected) in styles.into_iter().enumerate() {
             assert_eq!(live_style(mode as u8, &|| Some(Style::Steam)), expected);
         }
+    }
+
+    #[test]
+    fn driving_lifts_only_the_keyboard_look_and_restores_it_on_exit() {
+        super::super::use_driving_prompts(false);
+        assert_eq!(lift_keycaps(Some(Style::KeyCaps)), Some(Style::KeyCaps));
+        super::super::use_driving_prompts(true);
+        assert_eq!(lift_keycaps(Some(Style::KeyCaps)), Some(Style::KeyCapsDriving));
+        assert_eq!(lift_keycaps(Some(Style::PlayStation)), Some(Style::PlayStation));
+        assert_eq!(lift_keycaps(Some(Style::Steam)), Some(Style::Steam));
+        assert_eq!(lift_keycaps(None), None);
+        super::super::use_driving_prompts(false);
+        assert_eq!(lift_keycaps(Some(Style::KeyCaps)), Some(Style::KeyCaps));
     }
 }

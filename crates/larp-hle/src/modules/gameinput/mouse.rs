@@ -2898,6 +2898,7 @@ pub(crate) fn clear_ephemeral_overrides_for_test() {
 /// the mouse and are left out, so their prompts keep the stick's picture.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
+    larp_game::prompts::use_driving_keys(driving_keys_of(&cfg));
     bound_keys_of(&cfg)
 }
 
@@ -2967,6 +2968,90 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         (C::LeftStickLeft, one(cfg.move_left)),
         (C::LeftStickRight, one(cfg.move_right)),
     ]
+}
+
+/// The key caps at the wheel. The on-foot mapping is the base; the keys that
+/// driving takes over are moved to the controls that actually act there:
+/// handbrake -> A, headlights -> B, horn -> L3, radio -> D-pad Left, pedals
+/// -> LT/RT, left click -> RB fire. Keys claimed by those actions are
+/// removed from the literal A/X/B prompts, so e.g. `Space, X` on foot
+/// becomes `X` on the X icon while `Space` labels the handbrake on A.
+fn driving_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
+    use larp_core::pad::PadControl as C;
+    const VK_LBUTTON: u8 = 0x01;
+    let normal = bound_keys_of(cfg);
+    let normal_keys = |control: C| -> Vec<u8> {
+        normal
+            .iter()
+            .find(|(c, _)| *c == control)
+            .map(|(_, keys)| keys.clone())
+            .unwrap_or_default()
+    };
+    let lean = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
+    let reserved = |vk: u8| -> bool {
+        (cfg.handbrake_vk != 0 && vk == cfg.handbrake_vk)
+            || cfg.horn_vks.contains(&vk)
+            || cfg.radio_vks.contains(&vk)
+            || cfg.headlights_vks.contains(&vk)
+            || cfg.vehicle_pedal_keys().any(|bound| bound == vk)
+            || lean(vk)
+    };
+    // Keys that still reach a literal pad button while driving. The mouse's
+    // left button is removed here and added to RB (fire) instead.
+    let filtered = |control: C| -> Vec<u8> {
+        normal_keys(control)
+            .into_iter()
+            .filter(|&vk| vk != 0 && vk != VK_LBUTTON && !reserved(vk))
+            .collect()
+    };
+    let one = |vk: u8| -> Vec<u8> {
+        if vk != 0 { vec![vk] } else { Vec::new() }
+    };
+    let combine = |first: &[u8], rest: Vec<u8>| -> Vec<u8> {
+        let mut out = Vec::new();
+        for &vk in first.iter().chain(rest.iter()) {
+            if vk != 0 && !out.contains(&vk) {
+                out.push(vk);
+            }
+        }
+        out
+    };
+    let handbrake = combine(&one(cfg.handbrake_vk), filtered(C::A));
+    let x = filtered(C::X);
+    let b = combine(&cfg.headlights_vks, filtered(C::B));
+    let y = filtered(C::Y);
+    let left_stick = combine(&cfg.horn_vks, filtered(C::LeftStick));
+    let dpad_left = combine(&cfg.radio_vks, filtered(C::Left));
+    let dpad_right = filtered(C::Right);
+    let left_trigger = combine(&cfg.vehicle_brake, filtered(C::LeftTrigger));
+    let right_trigger = combine(&cfg.vehicle_throttle, filtered(C::RightTrigger));
+    let left_shoulder = filtered(C::LeftShoulder);
+    let mouse_fire = if cfg.vehicle_pedal_keys().any(|bound| bound == VK_LBUTTON) {
+        Vec::new()
+    } else {
+        vec![VK_LBUTTON]
+    };
+    let right_shoulder = combine(&mouse_fire, filtered(C::RightShoulder));
+    normal
+        .into_iter()
+        .map(|(control, keys)| {
+            let keys = match control {
+                C::A => handbrake.clone(),
+                C::X => x.clone(),
+                C::B => b.clone(),
+                C::Y => y.clone(),
+                C::LeftStick => left_stick.clone(),
+                C::Left => dpad_left.clone(),
+                C::Right => dpad_right.clone(),
+                C::LeftShoulder => left_shoulder.clone(),
+                C::RightShoulder => right_shoulder.clone(),
+                C::LeftTrigger => left_trigger.clone(),
+                C::RightTrigger => right_trigger.clone(),
+                _ => keys,
+            };
+            (control, keys)
+        })
+        .collect()
 }
 
 pub fn mouse_captured() -> bool {
@@ -4533,6 +4618,7 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     if !mnk_enabled() {
         crate::mousehook::set_stick_routed(false);
         positional_stick_mode(0);
+        larp_game::prompts::use_driving_prompts(false);
         return PadState::default();
     }
     let cfg = load_config();
@@ -4559,6 +4645,11 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
 
     let SeatContext { driving, cinematic, ui_or_wheel, flying } = seat;
     let ui_or_wheel = ui_or_wheel || wheel_open || map_open;
+    // Cached prompt icons follow the live picker, so tell the prompt hook
+    // which keyboard layout is in force now: driving key caps only at the
+    // wheel in normal driving, back to on-foot caps in menus, the cinematic
+    // camera, radial wheel and after leaving the seat.
+    larp_game::prompts::use_driving_prompts(driving && !cinematic && !ui_or_wheel && !flying);
     let flight_mouse = flying && captured && !map_open && FLIGHT_MOUSE.load(Ordering::Relaxed);
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
@@ -5477,6 +5568,39 @@ mod tests {
         let bound = bound_keys_of(&cfg);
         assert_eq!(keys_of(&bound, C::Y), vec![b'F']);
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01]);
+    }
+
+    #[test]
+    fn driving_prompts_move_handbrake_and_free_space_from_the_x_icon() {
+        use larp_core::pad::PadControl as C;
+        let mut cfg = default_bindings();
+        // x = "Space, X", like the self-use lmb.toml.
+        cfg.buttons.push((b'X', X));
+        // Keys whose on-foot button changes meaning at the wheel.
+        cfg.buttons.push((b'H', X));
+        cfg.buttons.push((b'J', B));
+        cfg.horn_vks = vec![0x05];
+        cfg.radio_vks = vec![b'J'];
+        cfg.headlights_vks = vec![b'H'];
+
+        let foot = bound_keys_of(&cfg);
+        assert_eq!(keys_of(&foot, C::X), vec![0x20, b'X', b'H']);
+        let drive = driving_keys_of(&cfg);
+        assert_eq!(keys_of(&drive, C::A), vec![0x20, 0x0D]);
+        assert_eq!(keys_of(&drive, C::X), vec![b'X']);
+        assert_eq!(keys_of(&drive, C::B), vec![b'H', b'R', 0x08]);
+        assert_eq!(keys_of(&drive, C::Y), vec![b'F']);
+        assert_eq!(keys_of(&drive, C::LeftStick), vec![0x05]);
+        assert_eq!(keys_of(&drive, C::Left), vec![b'J']);
+        assert_eq!(keys_of(&drive, C::LeftTrigger), vec![b'S', 0x02, b'Z']);
+        assert_eq!(keys_of(&drive, C::RightTrigger), vec![b'W', b'X']);
+        assert_eq!(keys_of(&drive, C::RightShoulder), vec![0x01, b'Q', 0x06]);
+
+        // Without a land handbrake (e.g. a boat seat) Space stays on X.
+        cfg.handbrake_vk = 0;
+        let drive = driving_keys_of(&cfg);
+        assert_eq!(keys_of(&drive, C::X), vec![0x20, b'X']);
+        assert_eq!(keys_of(&drive, C::A), vec![0x0D]);
     }
 
     #[test]
