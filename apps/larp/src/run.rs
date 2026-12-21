@@ -468,10 +468,23 @@ pub fn run(
     crate::poolfix::install(&hash, image.base());
     crate::poolfull::install(&hash, image.base());
     crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
-    // The vignette left out in the title's own post-processing settings (larp-hle screenfx.rs;
-    // opt-in, LARP_TITLE_VIGNETTE=off). No shader is touched, so no shader cache changes.
-    if std::env::var("LARP_TITLE_VIGNETTE").is_ok_and(|v| larp_hle::screenfx::off_value(&v)) {
-        larp_hle::screenfx::set(larp_hle::screenfx::Effect::Vignette, true);
+    // Title-side vignette removal (larp-hle screenfx.rs): no shader is touched.
+    // `LARP_TITLE_VIGNETTE=off` keeps PR #320's full behavior (including dropping the
+    // requested aim/speed vignettes); `LARP_VIGNETTE=0` (upstream setting) and the legacy
+    // `LARP_DARK_EDGES=off` only remove the base vignette and screen gradient, leaving the
+    // aim/speed tables to the aim hook (LARP_AIM_VIGNETTE).
+    let switch_off = |name: &str| {
+        std::env::var(name).is_ok_and(|v| larp_hle::screenfx::off_value(&v))
+    };
+    let title_vignette_off = switch_off("LARP_TITLE_VIGNETTE");
+    let dark_edges_off = switch_off("LARP_DARK_EDGES") || switch_off("LARP_VIGNETTE");
+    if title_vignette_off || dark_edges_off {
+        if title_vignette_off {
+            larp_hle::screenfx::set(larp_hle::screenfx::Effect::Vignette, true);
+        }
+        if dark_edges_off {
+            larp_hle::screenfx::set_dark_edges(true);
+        }
         // SAFETY: mapped title image; no title thread runs yet.
         unsafe { larp_hle::screenfx::install(&hash, image.base()) };
     }

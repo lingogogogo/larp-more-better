@@ -6,14 +6,13 @@
 //! VI-Patch "No Dark Edges". The matchers are Darner's, shape for shape and
 //! constant for constant.
 //!
-//! larp-more-better wires the screen-gradient strip through `dark_edges_off`
-//! and `apply_asked` (`LARP_DARK_EDGES=0`): the composite's and the
-//! local-exposure grid's copies of the gradient are replaced by multiplies by
-//! 1.0. Anything without the exact shape is left as it is. The vignette,
-//! depth-of-field and heat-haze strips and tests are carried from the port
-//! but are not requested here (larp-more-better's own vignette and depth of
-//! field toggles predate this port), and this port does not consult
-//! `by_hash` code rules.
+//! The runtime shader-side screen-gradient strip is retired: removing the
+//! gradient in only the composite and local-exposure grid drew square blocks
+//! in the sky and around clouds, birds and wires (see PR #320). Screen dark
+//! edges are now removed from the title's own post-processing settings in
+//! `larp_hle::screenfx`, which leaves every pass with the same neutral values.
+//! The matchers and tests below are kept for reference and do not change the
+//! translated programs unless called explicitly by a test.
 
 use super::Container;
 use crate::dxbc::FourCC;
@@ -557,19 +556,14 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
 }
 
 
-/// Whether the user asked to leave the dark screen edges out (`LARP_DARK_EDGES=0`).
-/// LMB's shader cache hashes `LARP_DARK_EDGES` (switch list in lib.rs), so the
-/// stripped translations live beside the normal ones instead of replacing them.
+/// Retired: shader-side gradient stripping caused square artifacts in the sky.
+/// Kept as a no-op so existing translation call sites stay harmless.
 pub fn dark_edges_off() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| match std::env::var("LARP_DARK_EDGES") {
-        Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
-        Err(_) => false,
-    })
+    false
 }
 
-/// Applies the dark-screen-edges strip (the PostFX composite's gradient and the
-/// local-exposure grid's copy of it) when `LARP_DARK_EDGES` asks for it.
+/// Applies the screen-gradient strip when explicitly requested. `dark_edges_off`
+/// is retired and always false, so production translations leave shaders alone.
 pub fn apply_asked(native: &mut NativeProgram) {
     let strips = Strips { gradient: dark_edges_off(), ..Strips::default() };
     if strips.any() {

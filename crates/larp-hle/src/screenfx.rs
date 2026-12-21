@@ -1,5 +1,6 @@
 //! The title's screen effects that can be turned off, build 1.0.2.1 only: here the vignette,
-//! with `LARP_TITLE_VIGNETTE=off` (`apps/larp/src/run.rs`); the film grain and the lens flares
+//! with `LARP_TITLE_VIGNETTE=off` or the upstream `LARP_VIGNETTE=0` /
+//! legacy `LARP_DARK_EDGES=off` (`apps/larp/src/run.rs`); the film grain and the lens flares
 //! are kept from the original but not wired to a setting.
 //!
 //! Ported from larp's `crates/larp-hle/src/screenfx.rs` (https://git.larpcity.xyz/larpcity/larp,
@@ -93,6 +94,9 @@ static OFF: [AtomicBool; 3] = [
 ];
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
+/// Leave out the title's base vignette and screen gradient only. The aim and
+/// speed vignettes the title asks for stay under `LARP_AIM_VIGNETTE`'s control.
+static DARK_EDGES: AtomicBool = AtomicBool::new(false);
 
 /// What [`drop_vignettes`] writes over in one vignette: whether it is
 /// enabled (+0x18) and its strength (+0x30).
@@ -123,6 +127,17 @@ pub fn set(effect: Effect, off: bool) {
 /// Whether an effect is left out.
 pub fn is_off(effect: Effect) -> bool {
     OFF[effect as usize].load(Ordering::Acquire)
+}
+
+/// Leaves out the screen gradient and base vignette intensity without dropping
+/// the requested aim/speed vignette tables.
+pub fn set_dark_edges(off: bool) {
+    DARK_EDGES.store(off, Ordering::Release);
+}
+
+/// Whether the screen gradient and base vignette intensity are left out.
+pub fn dark_edges_off() -> bool {
+    DARK_EDGES.load(Ordering::Acquire)
 }
 
 /// Whether a switch's value leaves an effect out: `0`, `off`, `false` or `no`, in any case.
@@ -204,10 +219,11 @@ unsafe fn restore_vignettes(table: *mut u8, were: &[Dropped; 4]) {
 /// Before the builder: each effect that is off made to do nothing.
 unsafe extern "C" fn building(regs: *mut Regs) {
     let off = Effect::ALL.map(is_off);
+    let dark_edges = dark_edges_off();
     let base = BASE.load(Ordering::Acquire);
     let values = (base + VALUES) as *mut f32;
     let stub = RETURN_STUB.load(Ordering::Acquire);
-    if off == [false; 3] || stub == 0 {
+    if (off == [false; 3] && !dark_edges) || stub == 0 {
         return;
     }
     UNDER_WAY.with_borrow_mut(|under_way| {
@@ -215,8 +231,13 @@ unsafe extern "C" fn building(regs: *mut Regs) {
         // `regs` is `callhook`'s saved registers, whose `ret` may be replaced
         // with a stub of its own.
         unsafe {
+            if dark_edges || off[Effect::Vignette as usize] {
+                neutralise(values, VIGNETTE, &mut under_way.values);
+            }
             for effect in left_out(off) {
-                neutralise(values, effect.neutral(), &mut under_way.values);
+                if effect != Effect::Vignette {
+                    neutralise(values, effect.neutral(), &mut under_way.values);
+                }
             }
             if off[Effect::Vignette as usize] {
                 under_way.vignettes =
@@ -254,7 +275,7 @@ unsafe extern "C" fn built(_rax: u64, back_to: *mut u64) {
 pub unsafe fn install(blake3_hex: &str, base: usize) {
     if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
         tracing::warn!(
-            "screen effects: not for this build of the title, LARP_TITLE_VIGNETTE does nothing"
+            "screen effects: not for this build of the title, title-side vignette switches do nothing"
         );
         return;
     }
@@ -263,7 +284,7 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         Err(e) => {
             tracing::warn!(
                 error = %e,
-                "screen effects: no return stub, LARP_TITLE_VIGNETTE does nothing"
+                "screen effects: no return stub, title-side vignette switches do nothing"
             );
             return;
         }
@@ -273,12 +294,12 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     // SAFETY: the caller's promise; the bytes are checked to be that call first.
     match unsafe { callhook::redirect_call(base + BUILD_CALL_SITE, base + BUILDER, building) } {
         Ok(()) => tracing::info!(
-            "screen effects: hook installed, the vignette is left out (LARP_TITLE_VIGNETTE)"
+            "screen effects: hook installed, title-side vignette removal active"
         ),
         Err(e) => {
             tracing::warn!(
                 error = %e,
-                "screen effects: not hooked, LARP_TITLE_VIGNETTE does nothing"
+                "screen effects: not hooked, title-side vignette switches do nothing"
             )
         }
     }
@@ -412,5 +433,15 @@ mod tests {
         // SAFETY: as above.
         unsafe { restore_vignettes(table.as_mut_ptr(), &were) };
         assert_eq!(table, before);
+    }
+
+    #[test]
+    fn dark_edges_mode_stays_separate_from_full_vignette_removal() {
+        assert!(!dark_edges_off());
+        set_dark_edges(true);
+        assert!(dark_edges_off());
+        assert!(!is_off(Effect::Vignette));
+        set_dark_edges(false);
+        assert!(!dark_edges_off());
     }
 }
