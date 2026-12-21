@@ -117,7 +117,7 @@ pub fn check() {
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "larp.exe".to_owned());
     if let Some(heap_mb) = crate::nvprofile::query_heap_mb(&own) {
-        if heap_mb.is_none_or(|mb| mb < 1024) {
+        if heap_mb.is_none_or(|mb| mb < crate::nvprofile::REQUIRED_HEAP_MB) {
             eprintln!("{}", larp_core::i18n::text("advisor.nv_heap_warn"));
             eprintln!("{}", nv_heap_fix(&own));
         }
@@ -224,8 +224,7 @@ fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
 mod tests {
     use super::{
         MIN_NVIDIA_DRIVER_VERSION, format_nvidia_driver_version, is_nvidia_driver_outdated,
-        nv_heap_fix, nvidia_version_from_umd, parse_nvidia_driver_version,
-        parse_smbios_ram_below_rated,
+        nvidia_version_from_umd, parse_nvidia_driver_version, nv_heap_fix, parse_smbios_ram_below_rated,
     };
 
     #[test]
