@@ -4602,6 +4602,30 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
     Some(gpu)
 }
 
+/// Keep only the allocation across heap changes. The list still owns
+/// each dynamic range until retirement, including its unused indices.
+fn spare_single(singles: &mut ((usize, u64), Vec<u32>), heap: (usize, u64)) -> Option<u32> {
+    if singles.0 != heap {
+        singles.0 = heap;
+        singles.1.clear();
+    }
+    singles.1.pop()
+}
+
+#[test]
+fn spare_single_keeps_storage_but_discards_indices_on_heap_or_generation_change() {
+    let mut slots = ((1, 7), vec![3, 4, 5]);
+    let storage = (slots.1.as_ptr(), slots.1.capacity());
+    assert_eq!(spare_single(&mut slots, (1, 7)), Some(5));
+    for heap in [(1, 8), (2, 8), (1, 7)] {
+        assert_eq!(spare_single(&mut slots, heap), None);
+        assert_eq!(slots.0, heap);
+        assert_eq!((slots.1.as_ptr(), slots.1.capacity()), storage);
+        slots.1.extend([10, 11]);
+        assert_eq!(spare_single(&mut slots, heap), Some(11));
+    }
+}
+
 /// Allocates a single dynamic descriptor slot from a list's batched reserve.
 fn take_single(
     singles: &mut ((usize, u64), Vec<u32>),
@@ -4610,10 +4634,7 @@ fn take_single(
     host: &crate::descriptor::host::HostHeap,
 ) -> Option<u32> {
     let heap = (heap_key, host.paging_id());
-    if singles.0 != heap {
-        *singles = (heap, Vec::new());
-    }
-    if let Some(index) = singles.1.pop() {
+    if let Some(index) = spare_single(singles, heap) {
         return Some(index);
     }
     let (first, n) = match host.dynamic(SINGLES_AT_ONCE) {
