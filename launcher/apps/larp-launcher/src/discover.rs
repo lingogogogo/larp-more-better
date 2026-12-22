@@ -773,6 +773,18 @@ pub fn parse_wddm_nvidia_driver(raw: &str) -> Option<String> {
     None
 }
 
+/// The user-facing NVIDIA version of a DXGI user-mode driver version (`a.b.c.d`, 16 bits each).
+/// `None` for what no NVIDIA driver reports, such as the all-ones placeholder of a DXGI that
+/// has no version to give.
+#[cfg(any(windows, test))]
+fn nvidia_driver_from_umd(umd: u64) -> Option<String> {
+    let [a, b, c, d] = [48, 32, 16, 0].map(|shift| (umd >> shift) & 0xffff);
+    if d > 9999 {
+        return None;
+    }
+    parse_wddm_nvidia_driver(&format!("{a}.{b}.{c}.{d}"))
+}
+
 /// Parse a dotted driver version like `"621.01"` or `"572.42"` (or raw WDDM `"32.0.15.7242"`)
 /// into `(major, minor)` for threshold comparisons.
 pub fn parse_driver_version(s: &str) -> Option<(u32, u32)> {
@@ -815,8 +827,10 @@ fn pagefile_mib() -> Option<u64> {
     }
 }
 
+/// The driver version of the first NVIDIA entry in the display class key. Entries outlive the
+/// card or driver they were made for, so this may not be the one in use: ask the adapter first.
 #[cfg(windows)]
-fn query_nvidia_driver_version() -> Option<String> {
+fn registry_nvidia_driver_version() -> Option<String> {
     use windows::{Win32::System::Registry::*, core::HSTRING};
     const CLASS_KEY: &str =
         "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -1109,6 +1123,13 @@ pub fn hardware() -> Hardware {
                 hw.dedicated_mib = Some(d.DedicatedVideoMemory >> 20);
                 hw.gpu_arch = detect_gpu_arch(Some(d.VendorId), Some(&gpu_name)).map(Into::into);
                 hw.gpu = Some(gpu_name);
+                if hw.vendor == Some(0x10de) {
+                    // The version the adapter itself runs, as the engine reads it.
+                    hw.driver_version = a
+                        .CheckInterfaceSupport(&IDXGIDevice::IID)
+                        .ok()
+                        .and_then(|umd| nvidia_driver_from_umd(umd as u64));
+                }
             }
             for i in 0..16 {
                 let Ok(a) = f.EnumAdapters1(i) else { break };
@@ -1131,8 +1152,8 @@ pub fn hardware() -> Hardware {
             }
         }
     }
-    if hw.vendor == Some(0x10de) {
-        hw.driver_version = query_nvidia_driver_version();
+    if hw.vendor == Some(0x10de) && hw.driver_version.is_none() {
+        hw.driver_version = registry_nvidia_driver_version();
     }
 
     // Enumerate ALL monitors via EnumDisplayMonitors + EnumDisplaySettingsW
@@ -2145,6 +2166,19 @@ mod tests {
             Some("larp.exe")
         );
         Ok(())
+    }
+
+    /// #478: the version comes from the adapter in use, packed 16 bits a part.
+    #[test]
+    fn adapter_driver_versions_read_as_nvidia_versions() {
+        let umd = |a: u64, b: u64, c: u64, d: u64| a << 48 | b << 32 | c << 16 | d;
+        let read = |v| nvidia_driver_from_umd(v);
+        assert_eq!(read(umd(32, 0, 16, 2147)).as_deref(), Some("621.47"));
+        assert_eq!(read(umd(32, 0, 16, 2101)).as_deref(), Some("621.01"));
+        assert_eq!(read(umd(32, 0, 15, 6636)).as_deref(), Some("566.36"));
+        // No version: the caller falls back to the registry.
+        assert_eq!(read(0), None);
+        assert_eq!(read(u64::MAX), None);
     }
 
     #[test]
