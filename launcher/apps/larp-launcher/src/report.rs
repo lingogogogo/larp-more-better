@@ -21,6 +21,14 @@ pub fn decode(code: u32) -> &'static str {
     }
 }
 
+/// [`decode`] for the card's `vendor`: the shader heap is an NVIDIA driver setting.
+fn decode_on(code: u32, vendor: &str) -> &'static str {
+    match (code, vendor) {
+        (0x887a0005, "amd" | "intel") => "Graphics device removed. Check GPU driver.",
+        _ => decode(code),
+    }
+}
+
 fn code(s: &str) -> Option<u32> {
     if let Some(v) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         u32::from_str_radix(v, 16).ok()
@@ -1107,7 +1115,7 @@ pub fn build(plan: ReportPlan<'_>) -> Result<PathBuf> {
             "# Launch report\n{}\n{}",
             crash.map_or("No recorded exit code.".into(), |n| format!(
                 "0x{n:08X} {}",
-                decode(n)
+                decode_on(n, plan.hardware.map_or("unknown", |hw| hw.vendor_name()))
             )),
             mods_summary
         )
@@ -1277,6 +1285,16 @@ mod tests {
         assert!(decode(0x887a0006).contains("hung"));
         assert!(decode(code("-1073741819").unwrap()).contains("Access violation"));
         assert!(decode(1).starts_with("Generic"));
+        for vendor in ["amd", "intel"] {
+            assert!(
+                !decode_on(0x887a0005, vendor).contains("NVIDIA"),
+                "{vendor}"
+            );
+            assert_eq!(decode_on(0x887a0006, vendor), decode(0x887a0006));
+        }
+        for vendor in ["nvidia", "unknown"] {
+            assert_eq!(decode_on(0x887a0005, vendor), decode(0x887a0005));
+        }
         assert!(issue_url("v0.6.0", 1).unwrap().len() <= 1800);
         assert!(issue_url("v0.7.0-experimental", 1).is_ok());
         assert!(issue_url("v0.7.1_rc1", 1).is_ok());

@@ -621,8 +621,15 @@ pub fn parse_pipelines_in_flight(text: &str) -> Vec<String> {
 }
 
 /// Decode a non-zero game exit code and inspect `logs/pipelines-in-flight.txt`
-/// to produce an actionable recovery card for Stage 2 UI.
+/// to produce an actionable recovery card for Stage 2 UI. The card is not known here,
+/// so the advice is NVIDIA's; see [`decode_crash_on`].
 pub fn decode_crash(exit_code: i32, root: &Path) -> CrashDiagnosis {
+    decode_crash_on(exit_code, root, "unknown")
+}
+
+/// [`decode_crash`] for the card's `vendor` ([`discover::Hardware::vendor_name`]): the
+/// shader heap and the driver floor are NVIDIA's, so AMD and Intel cards are not sent to them.
+pub fn decode_crash_on(exit_code: i32, root: &Path, vendor: &str) -> CrashDiagnosis {
     let code = exit_code as u32;
     let code_hex = format!("0x{code:08X}");
 
@@ -632,7 +639,21 @@ pub fn decode_crash(exit_code: i32, root: &Path) -> CrashDiagnosis {
         .map(|b| parse_pipelines_in_flight(&String::from_utf8_lossy(&b)))
         .unwrap_or_default();
 
+    let other_card = match vendor {
+        "amd" => Some("AMD"),
+        "intel" => Some("Intel"),
+        _ => None,
+    };
+
     let (title, summary, mut actions) = match code {
+        0x887A0005 | 0x887A0006 if other_card.is_some() => (
+            "GPU Device Removed / Hung (DXGI)".to_string(),
+            format!(
+                "The GPU driver reset or timed out. Check for a newer {} graphics driver, or clear the shader cache.",
+                other_card.unwrap_or_default()
+            ),
+            vec![CrashAction::ClearShaderCache, CrashAction::CreateBugReport],
+        ),
         0x887A0005 | 0x887A0006 => (
             "GPU Device Removed / Hung (DXGI)".to_string(),
             format!(
@@ -1192,6 +1213,47 @@ mod tests {
         assert!(diag.summary.contains("Relaunch Without Mods"));
         Ok(())
     }
+    #[test]
+    fn device_removed_advice_names_the_cards_own_maker() {
+        let dir = tempfile::tempdir().unwrap();
+        for code in [0x887A0005_u32, 0x887A0006] {
+            for (vendor, maker) in [("amd", "AMD"), ("intel", "Intel")] {
+                let diag = decode_crash_on(code as i32, dir.path(), vendor);
+                assert!(diag.summary.contains(maker), "{vendor}: {}", diag.summary);
+                assert!(
+                    !diag.summary.contains("NVIDIA"),
+                    "{vendor}: {}",
+                    diag.summary
+                );
+                assert!(
+                    !diag.actions.contains(&CrashAction::FixNvidiaHeap),
+                    "{vendor}"
+                );
+                assert!(
+                    diag.actions.contains(&CrashAction::ClearShaderCache),
+                    "{vendor}"
+                );
+            }
+            // An NVIDIA card, and one that could not be named, keep the advice they had.
+            let before = decode_crash(code as i32, dir.path());
+            assert!(
+                before.summary.contains("NVIDIA shader heap"),
+                "{}",
+                before.summary
+            );
+            for vendor in ["nvidia", "unknown"] {
+                assert_eq!(decode_crash_on(code as i32, dir.path(), vendor), before);
+            }
+        }
+        // Codes that say nothing of the card read the same on every card.
+        for code in [0xC0000005_u32, 0xC0000409, 0x1234] {
+            assert_eq!(
+                decode_crash_on(code as i32, dir.path(), "amd"),
+                decode_crash(code as i32, dir.path())
+            );
+        }
+    }
+
     #[test]
     fn device_removed_crash_hint_uses_min_nvidia_driver_floor() {
         let dir = tempfile::tempdir().unwrap();

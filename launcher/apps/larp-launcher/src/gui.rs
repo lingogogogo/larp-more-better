@@ -2090,7 +2090,7 @@ impl AppState {
         self.next_game_probe = Instant::now();
         self.reload_after_game();
         self.refresh_achievements();
-        match launching::outcome(&self.root, code, started, canceled) {
+        match launching::outcome(&self.root, code, started, canceled, self.hw.vendor_name()) {
             Outcome::Success => {
                 self.goto(Page::Home);
                 self.toast("Game closed · Settings reloaded".into(), None);
