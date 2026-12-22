@@ -873,6 +873,7 @@ pub enum GuardrailFixAction {
     SetShaderReplace(String),
     DisableTreeTessellation,
     DisableRtGiUltra,
+    ApplyPreset(&'static str),
     ModConflictFix(crate::mods::ConflictFix),
 }
 
@@ -891,6 +892,54 @@ pub struct Guardrail {
     pub fixes: Vec<GuardrailFix>,
 }
 
+/// Least dedicated VRAM (MiB) the PS5 Pro and High-End PC presets are meant for.
+/// Just under 12 GiB, because Windows reports 12 GB cards slightly below it.
+const HEAVY_PRESET_LEAST_MIB: usize = 11 * 1024 + 512;
+
+fn builtin_preset(name: &str) -> Option<&'static larp_settings_core::presets::Preset> {
+    larp_settings_core::presets::BUILTIN_PRESETS
+        .iter()
+        .find(|preset| preset.name == name)
+}
+
+/// Warns when a preset made for 12 GB cards is chosen on a smaller one, and offers the
+/// preset recommended for the card instead. Silent while the VRAM size is unknown.
+fn heavy_preset_guardrail(cfg: &LmbConfig, hw: &discover::Hardware) -> Option<Guardrail> {
+    let vram = hw
+        .dedicated_mib
+        .filter(|vram| (1..HEAVY_PRESET_LEAST_MIB).contains(vram))?;
+    // By the settings, not the stored label: changed settings are the player's own choice,
+    // and the fix must not replace them.
+    let doc = cfg.document();
+    let chosen = larp_settings_core::presets::detect_active_preset(
+        &doc,
+        &larp_settings_core::presets::BUILTIN_PRESETS[..],
+    );
+    if !matches!(chosen, "ps5_pro" | "high_end_pc") {
+        return None;
+    }
+    let better = match crate::preflight::recommended_profile_for_vram(Some(vram)) {
+        "low-end" => "low_spec_8gb",
+        "series-s" => "series_s",
+        _ => "series_x",
+    };
+    let chosen = crate::preset_library::display_name(chosen);
+    let better_name = crate::preset_library::display_name(better);
+    Some(Guardrail {
+        id: "preset.vram".into(),
+        severity: GuardrailSeverity::Warning,
+        title: format!("{chosen} needs a 12 GB graphics card"),
+        detail: format!(
+            "Detected {vram} MiB VRAM. Textures may turn blurry or FPS may drop. \
+             {better_name} is recommended for this card."
+        ),
+        fixes: vec![GuardrailFix {
+            label: format!("Use {better_name}"),
+            action: GuardrailFixAction::ApplyPreset(better),
+        }],
+    })
+}
+
 pub fn apply_guardrail_fix(cfg: &mut LmbConfig, action: &GuardrailFixAction) {
     match action {
         GuardrailFixAction::Pipeline(patch) => pipeline::apply_pipeline_fix(cfg, *patch),
@@ -905,6 +954,11 @@ pub fn apply_guardrail_fix(cfg: &mut LmbConfig, action: &GuardrailFixAction) {
         }
         GuardrailFixAction::DisableRtGiUltra => {
             cfg.graphics.rt_gi_ultra = false;
+        }
+        GuardrailFixAction::ApplyPreset(name) => {
+            if let Some(preset) = builtin_preset(name) {
+                crate::preset_library::apply(cfg, preset);
+            }
         }
         GuardrailFixAction::ModConflictFix(_) => {}
     }
@@ -954,6 +1008,7 @@ pub fn guardrails_for_pipeline(
     effective: &larp_settings_core::pipeline::EffectivePipeline,
 ) -> Vec<Guardrail> {
     let mut out = pipeline::pipeline_guardrails(effective, cfg);
+    out.extend(heavy_preset_guardrail(cfg, hw));
 
     if cfg.graphics.rt_gi_ultra
         && let Some(vram) = hw.dedicated_mib.filter(|vram| *vram < 12288)
@@ -4131,5 +4186,69 @@ fn v07_env_sets_mimalloc_large_pages_by_default_and_respects_overrides_and_low_m
             .map(String::as_str),
         Some("1")
     );
+    Ok(())
+}
+
+#[test]
+fn heavy_presets_warn_below_12_gb_and_offer_the_recommended_one() -> Result<()> {
+    let hw = |mib| discover::Hardware {
+        dedicated_mib: mib,
+        ..Default::default()
+    };
+    let warned = |cfg: &LmbConfig, mib| heavy_preset_guardrail(cfg, &hw(mib));
+
+    for heavy in ["ps5-pro", "ps5_pro", "high-end", "high_end_pc"] {
+        // 6, 8 (as a RTX 4060 reports it), 10 and 11 GB cards.
+        for (mib, better) in [
+            (6_144, "low_spec_8gb"),
+            (7_956, "series_s"),
+            (10_240, "series_x"),
+            (11_264, "series_x"),
+        ] {
+            let mut cfg = LmbConfig::default();
+            cfg.apply_profile(heavy)?;
+            let guard = warned(&cfg, Some(mib)).with_context(|| format!("{heavy} at {mib}"))?;
+            assert_eq!(guard.severity, GuardrailSeverity::Warning);
+            assert_eq!(
+                guard.fixes[0].action,
+                GuardrailFixAction::ApplyPreset(better)
+            );
+
+            // The fix leaves the recommended preset selected and nothing to warn about.
+            apply_guardrail_fix(&mut cfg, &guard.fixes[0].action);
+            let doc = cfg.document();
+            assert_eq!(
+                larp_settings_core::presets::detect_active_preset(
+                    &doc,
+                    &larp_settings_core::presets::BUILTIN_PRESETS[..]
+                ),
+                better
+            );
+            assert_eq!(warned(&cfg, Some(mib)), None, "{heavy} at {mib}");
+        }
+        // 12 GB cards report slightly less than 12 GiB; an unknown size is no reason to warn.
+        let mut cfg = LmbConfig::default();
+        cfg.apply_profile(heavy)?;
+        for mib in [
+            Some(11_994),
+            Some(12_282),
+            Some(16_384),
+            Some(24_576),
+            Some(0),
+            None,
+        ] {
+            assert_eq!(warned(&cfg, mib), None, "{heavy} at {mib:?}");
+        }
+    }
+    // One changed setting makes it the player's own setup, whatever the label still says.
+    let mut cfg = LmbConfig::default();
+    cfg.apply_profile("ps5-pro")?;
+    cfg.edit_document(|doc| doc.set("graphics", "upscaler_mode", "performance"));
+    assert_eq!(warned(&cfg, Some(7_956)), None);
+    for light in ["series-x", "series-s", "low-spec", "custom"] {
+        let mut cfg = LmbConfig::default();
+        cfg.apply_profile(light)?;
+        assert_eq!(warned(&cfg, Some(7_956)), None, "{light}");
+    }
     Ok(())
 }

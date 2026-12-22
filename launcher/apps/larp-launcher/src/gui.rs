@@ -1278,6 +1278,7 @@ impl AppState {
     }
     fn guard_for_row(key: &str) -> &[&str] {
         match key {
+            "profile" => &["preset.vram"],
             "fg_backend" => &["fg"],
             "latency_mode" => &["latency_mode", "frame_warp"],
             "movies" => &["movies.off"],

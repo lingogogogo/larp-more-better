@@ -369,6 +369,27 @@ fn ada() -> discover::Hardware {
 }
 
 #[test]
+fn heavy_preset_on_an_8_gb_card_offers_the_recommended_one_in_its_row() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.hw.dedicated_mib = Some(7_956);
+    a.preset(0)?;
+    assert_eq!(a.active_preset(), "ps5_pro");
+    let i = a
+        .guardrails
+        .iter()
+        .position(|guard| guard.id == "preset.vram")
+        .unwrap();
+    assert!(AppState::guard_for_row("profile").contains(&"preset.vram"));
+
+    a.activate(GUARD + i as u32 * 4, 1, None)?;
+    assert_eq!(a.active_preset(), "series_s");
+    assert_eq!(a.selected(), Some(a.recommended()));
+    assert!(a.guardrails.iter().all(|guard| guard.id != "preset.vram"));
+    Ok(())
+}
+
+#[test]
 fn shared_pipeline_blocks_requested_features_and_launcher_fixes_converge() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut a = app(dir.path())?;
