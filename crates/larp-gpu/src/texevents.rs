@@ -1345,6 +1345,7 @@ impl Shard {
 
     fn run(&self) {
         crate::host::frame_thread();
+        crate::host::lower_bg_helper_priority();
         loop {
             let late = self.pop();
             read_on_reader(&late, || read_late(&late, false));
