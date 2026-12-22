@@ -67,6 +67,10 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 - **Fix:** Run `configure.cmd` first, check `Larp\options.ini`, and run `series-s.cmd` from an open Command Prompt window to read any error message printed.
 - **If the error says `options.ini: not an option: game_dir =`:** remove the `game_dir` line from `options.ini`. The launcher does not accept the game path as an `options.ini` setting; select the folder with `configure.cmd` (which writes `game-dir.txt`). When launching `larp.exe` directly, the equivalent runtime setting is the `LARP_GAME_DIR` environment variable.
 
+### F. `one bit off` in `crashes.log`
+- **Meaning:** The address the game crashed on differs by one bit from the only right one. A bug in a program seldom does that. A processor or memory that is not stable does, also where other games run fine.
+- **What to try:** Run without any CPU, memory or GPU overclock or undervolt (including EXPO/XMP and PBO), install the newest BIOS, then test the memory (for example with MemTest86).
+
 ---
 
 ## 3. Diagnosing `exit -2147483645` (`0x80000003`) by Exact Crash Offset

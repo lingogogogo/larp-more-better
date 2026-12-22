@@ -594,6 +594,51 @@ fn access_violation_detail(
     format!(" ({kind} {:#x}: {})", p[1], memory_at(p[1]))
 }
 
+/// The bit in which address `is` differs from address `right`, if it is one
+/// bit alone, among those that say where in the address space memory lies
+/// (32 to 46): code moves a pointer by offsets and seldom flips one of these.
+fn one_bit_off(is: u64, right: u64) -> Option<u32> {
+    let wrong = is ^ right;
+    (wrong.is_power_of_two() && (32..47).contains(&wrong.trailing_zeros())).then(|| wrong.trailing_zeros())
+}
+
+/// Whether `code` starts with a `call rel32` or a `push` of a general
+/// register: the one address either writes is `rsp - 8`.
+fn writes_below_rsp(code: &[u8]) -> bool {
+    matches!(code, [0xE8, ..] | [0x50..=0x57, ..] | [0x41, 0x50..=0x57, ..])
+}
+
+/// What says that the processor, not the program, got the address of an
+/// access violation wrong (larp-more-better#546, #503): the instruction
+/// can only write at `rsp - 8` and the address is one bit off it, or a
+/// register the access went through is one bit off a pointer in the memory
+/// another register points at, where the program had it from.
+fn hardware_hint(address: u64, write: bool, code: &[u8], rsp: u64, registers: &[(&str, u64)]) -> Option<String> {
+    const SAYS: &str = "a program seldom does this, a processor or memory that is not stable does: \
+         try without overclock, undervolt and EXPO/XMP, and with the newest BIOS";
+    if write && writes_below_rsp(code) {
+        let right = rsp.wrapping_sub(8);
+        let bit = one_bit_off(address, right)?;
+        return Some(format!("one bit off: this instruction writes at {right:#x} only, bit {bit} of the address is wrong; {SAYS}"));
+    }
+    for &(name, value) in registers.iter().filter(|r| address.abs_diff(r.1) < 0x1_0000) {
+        for &(from, near) in registers.iter().filter(|r| r.1 != value) {
+            let Some((start, words)) = raw_words_near(near as usize) else { continue };
+            for (i, &word) in words.iter().enumerate() {
+                if let Some(bit) = one_bit_off(value, word)
+                    && readable(word as usize, 8)
+                {
+                    let at = start + i * 8;
+                    return Some(format!(
+                        "one bit off: {name} has {value:#x}, the memory {from} points at has {word:#x} (at {at:#x}), bit {bit} is wrong; {SAYS}"
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
@@ -721,6 +766,17 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             ("r14", context.R14),
             ("r15", context.R15),
         ];
+        if record.NumberParameters >= 2 {
+            let code = if readable(at, 3) {
+                // SAFETY: the bytes are readable, checked above.
+                unsafe { (at as *const [u8; 3]).read_unaligned() }
+            } else {
+                [0; 3]
+            };
+            if let Some(hint) = hardware_hint(p[1] as u64, p[0] == 1, &code, context.Rsp, &registers) {
+                line(format!("  {hint}"));
+            }
+        }
         let mut shown: Vec<usize> = Vec::new();
         for (name, value) in registers {
             let value = value as usize;
@@ -785,17 +841,19 @@ pub(crate) fn readable(address: usize, len: usize) -> bool {
 /// that is no pointer to data (a small number, memory that is not there or
 /// not readable, an image's pages: code and constants say nothing here).
 fn words_near(address: usize) -> Option<String> {
+    let (start, words) = raw_words_near(address)?;
+    let words = words.map(|word| format!("{word:x}"));
+    Some(format!("{start:#x}: {}", words.join(" ")))
+}
+
+/// [`words_near`]'s words and the address of the first.
+fn raw_words_near(address: usize) -> Option<(usize, [u64; WORDS_NEAR])> {
     let start = (address & !7).checked_sub(WORDS_BEFORE * 8)?;
     if start < 0x1_0000 || !readable(start, WORDS_NEAR * 8) || module_of(address).is_some() {
         return None;
     }
-    let mut words = Vec::with_capacity(WORDS_NEAR);
-    for i in 0..WORDS_NEAR {
-        // SAFETY: the words are readable memory, checked above.
-        let word = unsafe { ((start + i * 8) as *const u64).read_volatile() };
-        words.push(format!("{word:x}"));
-    }
-    Some(format!("{start:#x}: {}", words.join(" ")))
+    // SAFETY: the words are readable memory, checked above.
+    Some((start, std::array::from_fn(|i| unsafe { ((start + i * 8) as *const u64).read_volatile() })))
 }
 
 /// Return addresses of the faulting thread's frames, from the faulting
@@ -1150,6 +1208,47 @@ mod tests {
                 windows_sys::Win32::System::Memory::MEM_RELEASE,
             )
         };
+    }
+
+    /// The two crashes of #546: a `call` whose write went 2^42 past the stack.
+    #[test]
+    fn a_call_that_writes_one_bit_off_the_stack_is_said() {
+        let call = [0xE8, 0x16, 0x10];
+        for (rsp, address) in [(0xdf_cddf_eae0_u64, 0x4df_cddf_ead8_u64), (0x5d_bc3f_efc0, 0x45d_bc3f_efb8)] {
+            let hint = hardware_hint(address, true, &call, rsp, &[]).expect("one bit off");
+            assert!(hint.contains("bit 42"), "{hint}");
+            assert!(hint.contains(&format!("{:#x}", rsp - 8)), "{hint}");
+            // The right address (a stack overrun), a read, another instruction, two bits off.
+            assert_eq!(hardware_hint(rsp - 8, true, &call, rsp, &[]), None);
+            assert_eq!(hardware_hint(address, false, &call, rsp, &[]), None);
+            assert_eq!(hardware_hint(address, true, &[0x48, 0x89, 0x01], rsp, &[]), None);
+            assert_eq!(hardware_hint(address ^ 1 << 33, true, &call, rsp, &[]), None);
+        }
+        assert!(writes_below_rsp(&[0x55]) && writes_below_rsp(&[0x41, 0x57]));
+        assert!(!writes_below_rsp(&[0x41, 0x58]) && !writes_below_rsp(&[]));
+    }
+
+    /// The crash of #503: `rcx` loaded from `[r12+0x28]` came out with bit
+    /// 39 set, which the pointer in memory does not have.
+    #[test]
+    fn a_register_one_bit_off_the_pointer_it_was_loaded_from_is_said() {
+        let target = Box::new(0u64);
+        let right = std::ptr::from_ref(&*target) as u64;
+        let mut table = Box::new([0u64; 32]);
+        table[13] = right;
+        let r12 = table.as_ptr() as u64 + 8 * 8;
+        // (A bit that leads nowhere near the table itself.)
+        let wrong = right ^ 1 << 46;
+        let load = [0x8b, 0x0c, 0x81];
+        let hint = hardware_hint(wrong + 0x40, false, &load, 0, &[("rax", 0), ("rcx", wrong), ("r12", r12)]).expect("one bit off");
+        assert!(hint.contains("rcx has") && hint.contains("r12 points at") && hint.contains("bit 46"), "{hint}");
+        // Nothing where the pointer was right, or where the memory has another.
+        assert_eq!(hardware_hint(right, false, &load, 0, &[("rcx", right), ("r12", r12)]), None);
+        assert_eq!(hardware_hint(wrong + 0x100, false, &load, 0, &[("rcx", wrong ^ 1 << 45), ("r12", r12)]), None);
+        assert_eq!(one_bit_off(0x82_6bde_1a50, 0x2_6bde_1a50), Some(39));
+        // Low bits (offsets, tags) and those past the address space say nothing.
+        assert_eq!(one_bit_off(0x1000, 0x1010), None);
+        assert_eq!(one_bit_off(1 << 63 | 0x1000, 0x1000), None);
     }
 
     #[test]
