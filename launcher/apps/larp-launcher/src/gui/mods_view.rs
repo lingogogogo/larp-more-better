@@ -353,7 +353,7 @@ impl AppState {
                 "No mods match this filter."
             };
             p.wrap(
-                msg,
+                tr(msg),
                 empty_r.x + 20.,
                 empty_r.y + 38.,
                 empty_r.w - 40.,
@@ -616,7 +616,7 @@ impl AppState {
                 label(p, &loc_fit, ir.x + 18., ir.y + 84., 16.5, SUB);
                 if rem_h >= 168. {
                     p.wrap(
-                        &sel.description,
+                        tr(&sel.description),
                         ir.x + 18.,
                         ir.y + 114.,
                         SIDE_W - 36.,
@@ -639,7 +639,7 @@ impl AppState {
             } else {
                 label(p, "Mod Inspector", ir.x + 18., ir.y + 32., 18., WHITE);
                 p.wrap(
-                    "Select a mod to inspect its folder, size, loader, and tips. Drop any ZIP, script, plugin, or DLL to install automatically.",
+                    tr("Select a mod to inspect its folder, size, loader, and tips. Drop any ZIP, script, plugin, or DLL to install automatically."),
                     ir.x + 18.,
                     ir.y + 64.,
                     SIDE_W - 36.,

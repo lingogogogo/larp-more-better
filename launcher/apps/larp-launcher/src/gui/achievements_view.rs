@@ -401,11 +401,11 @@ impl AppState {
                 AchievementFilter::Unlocked => {
                     "No achievements unlocked yet. Play offline or click Import Progress on the right."
                 }
-                AchievementFilter::Locked => "Every achievement is unlocked — King of Leonida!",
+                AchievementFilter::Locked => "Every achievement is unlocked — Leonida Legend!",
                 AchievementFilter::All => "No achievements in catalog.",
             };
             p.wrap(
-                msg,
+                tr(msg),
                 empty_r.x + 20.,
                 empty_r.y + 38.,
                 empty_r.w - 40.,
@@ -611,7 +611,7 @@ impl AppState {
             )
         };
         p.wrap(
-            &status_msg,
+            tr(&status_msg),
             st.x + 16.,
             st.y + 49.,
             SIDE_W - 32.,

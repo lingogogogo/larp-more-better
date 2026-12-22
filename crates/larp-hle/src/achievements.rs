@@ -1007,11 +1007,11 @@ pub fn trigger_test_toast() -> bool {
         }
         let sample = CatalogEntry {
             id: 14,
-            title: "Daredevil Circuit".to_owned(),
+            title: "Pest Control".to_owned(),
             description: "Sample preview for toast position and chime volume.".to_owned(),
-            gamerscore: 40,
-            tier: AchievementTier::Silver,
-            max_value: 250,
+            gamerscore: 20,
+            tier: AchievementTier::Bronze,
+            max_value: 9,
             hidden: false,
         };
         let notice = build_unlock_notice(&sample, cfg.position, true);
@@ -1536,13 +1536,13 @@ mod tests {
         let t0 = Instant::now();
 
         // First boot burst (< 60s): silently imported, zero toasts, zero chime.
-        let r1 = store.apply_updates(&[(1, 100), (14, 40)], t0, 1_797_494_400, &cfg, false);
+        let r1 = store.apply_updates(&[(1, 100), (12, 40)], t0, 1_797_494_400, &cfg, false);
         assert!(r1.dirty);
         assert!(r1.notices.is_empty());
         assert!(r1.chime_tier.is_none());
         assert!(!store.seeded_quiet_import);
         assert_eq!(store.entries[&1], AchievementEntry { percent: 100, unlocked_at: None, imported: true });
-        assert_eq!(store.entries[&14], AchievementEntry { percent: 40, unlocked_at: None, imported: true });
+        assert_eq!(store.entries[&12], AchievementEntry { percent: 40, unlocked_at: None, imported: true });
 
         // Still inside 60s grace window at +30s -> still quiet.
         let r2 = store.apply_updates(&[(2, 100)], t0 + Duration::from_secs(30), 1_797_494_430, &cfg, false);
@@ -1550,16 +1550,16 @@ mod tests {
         assert!(!store.seeded_quiet_import);
 
         // Monotonic guard: lower percent is ignored.
-        let r_reg = store.apply_updates(&[(14, 20), (1, 100)], t0 + Duration::from_secs(35), 1_797_494_435, &cfg, false);
+        let r_reg = store.apply_updates(&[(12, 20), (1, 100)], t0 + Duration::from_secs(35), 1_797_494_435, &cfg, false);
         assert!(!r_reg.dirty);
-        assert_eq!(store.percent_of(14), 40);
+        assert_eq!(store.percent_of(12), 40);
 
         // After 60s: window closes, seeded_quiet_import flips true, fresh unlock produces toast + chime.
         let r3 = store.apply_updates(&[(3, 100)], t0 + Duration::from_secs(61), 1_797_494_461, &cfg, false);
         assert!(store.seeded_quiet_import);
         assert_eq!(r3.notices.len(), 1);
         assert_eq!(r3.notices[0].id, 3);
-        assert_eq!(r3.chime_tier, Some(AchievementTier::Bronze));
+        assert_eq!(r3.chime_tier, Some(AchievementTier::Silver));
         assert_eq!(store.entries[&3], AchievementEntry { percent: 100, unlocked_at: Some(1_797_494_461), imported: false });
 
         // Re-sending already-unlocked ID 1 or 3 produces zero repeat popups.
@@ -1615,7 +1615,7 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("larp-ach-import-{nonce}"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("achievements.txt"), "1\t100\n14\t48\n14\t30\n# comment\n9999\t100\n").unwrap();
+        std::fs::write(dir.join("achievements.txt"), "1\t100\n12\t48\n12\t30\n# comment\n9999\t100\n").unwrap();
 
         let title = Title {
             id: 0x7952_987A,
@@ -1627,13 +1627,13 @@ mod tests {
         assert_eq!(store.percent_of(1), 100);
         assert_eq!(store.entries[&1].unlocked_at, None);
         assert!(store.entries[&1].imported);
-        assert_eq!(store.percent_of(14), 48);
+        assert_eq!(store.percent_of(12), 48);
         assert!(!store.entries.contains_key(&9999));
 
         let snap = store.ui_snapshot(&AchievementsConfig::default(), Some("Achievements.dll"));
         assert_eq!(snap.unlocked_base, 1);
         assert_eq!(snap.total_base, 54);
-        assert_eq!(snap.earned_gamerscore, 10);
+        assert_eq!(snap.earned_gamerscore, 100);
         assert_eq!(snap.total_gamerscore, 1000);
         assert_eq!(snap.external_mod.as_str(), "Achievements.dll");
         assert_eq!(snap.rows[0].unlocked_date.as_str(), "Imported");
@@ -1751,8 +1751,8 @@ mod tests {
         assert!(trigger_test_toast());
         let notice = poll_toast().expect("queued test toast");
         assert_eq!(notice.id, 14);
-        assert_eq!(notice.tier, AchievementTier::Silver);
-        assert_eq!(notice.gamerscore, 40);
+        assert_eq!(notice.tier, AchievementTier::Bronze);
+        assert_eq!(notice.gamerscore, 20);
         assert_eq!(
             notice.tier,
             Catalog::builtin_primary().get(14).unwrap().tier

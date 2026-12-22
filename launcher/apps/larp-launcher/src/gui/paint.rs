@@ -44,7 +44,7 @@ pub(super) fn ty(size: f32) -> TypeToken {
     }
 }
 pub(super) fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba) {
-    p.text(s, x, y, ty(size), c, false);
+    p.text(tr(s), x, y, ty(size), c, false);
 }
 pub(super) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
     let mut t = tr(s).chars().take(150).collect::<String>();
@@ -1333,7 +1333,7 @@ impl AppState {
             .contains(&focus)
             .then(|| (focus - ROW) as usize)
             .and_then(|i| ROWS.get(i));
-        let about = row.map_or("", |row| row.about);
+        let about = row.map_or("", |row| tr(row.about));
         let about_h = if about.is_empty() {
             0.
         } else {
@@ -1348,7 +1348,7 @@ impl AppState {
                 p.wrap(about, r.x + 20., r.y + 68., SIDE_W - 40., ty(15.), WHITE);
             }
             p.wrap(
-                row.help,
+                tr(row.help),
                 r.x + 20.,
                 r.y + 68. + about_h,
                 SIDE_W - 40.,
@@ -1358,7 +1358,7 @@ impl AppState {
             let mut top = r.y + 113. + about_h;
             for (id, name, truth) in frontier::pipeline_features(&self.pipeline) {
                 if Self::guard_for_row(row.key).contains(&id) {
-                    let status = format!("{name} · {}", truth.effective);
+                    let status = format!("{} · {}", tr(name), tr(&truth.effective));
                     let value = fit(p, &status, SIDE_W - 40., 15.);
                     label(p, &value, r.x + 20., top, 15., CYAN);
                     top += 26.;

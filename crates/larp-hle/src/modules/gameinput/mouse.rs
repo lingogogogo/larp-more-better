@@ -3016,12 +3016,23 @@ fn driving_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)>
         }
         out
     };
+    let append = |out: &mut Vec<u8>, more: &[u8]| {
+        for &vk in more {
+            if vk != 0 && !out.contains(&vk) {
+                out.push(vk);
+            }
+        }
+    };
     let handbrake = combine(&one(cfg.handbrake_vk), filtered(C::A));
     let x = filtered(C::X);
-    let b = combine(&cfg.headlights_vks, filtered(C::B));
+    // Literal B keys stay first: prompts reused by phone/menus inside the car
+    // (e.g. "exit phone") must keep showing R, not the driving headlights key.
+    let mut b = filtered(C::B);
+    append(&mut b, &cfg.headlights_vks);
     let y = filtered(C::Y);
     let left_stick = combine(&cfg.horn_vks, filtered(C::LeftStick));
-    let dpad_left = combine(&cfg.radio_vks, filtered(C::Left));
+    let mut dpad_left = filtered(C::Left);
+    append(&mut dpad_left, &cfg.radio_vks);
     let dpad_right = filtered(C::Right);
     let left_trigger = combine(&cfg.vehicle_brake, filtered(C::LeftTrigger));
     let right_trigger = combine(&cfg.vehicle_throttle, filtered(C::RightTrigger));
@@ -5588,7 +5599,8 @@ mod tests {
         let drive = driving_keys_of(&cfg);
         assert_eq!(keys_of(&drive, C::A), vec![0x20, 0x0D]);
         assert_eq!(keys_of(&drive, C::X), vec![b'X']);
-        assert_eq!(keys_of(&drive, C::B), vec![b'H', b'R', 0x08]);
+        // Phone exit / back prompts reuse B inside the car: R must stay first.
+        assert_eq!(keys_of(&drive, C::B), vec![b'R', 0x08, b'H']);
         assert_eq!(keys_of(&drive, C::Y), vec![b'F']);
         assert_eq!(keys_of(&drive, C::LeftStick), vec![0x05]);
         assert_eq!(keys_of(&drive, C::Left), vec![b'J']);
