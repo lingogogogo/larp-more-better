@@ -272,6 +272,10 @@ static STICK_ROUTED: AtomicBool = AtomicBool::new(false);
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
 
 static WARP_BASE: AtomicUsize = AtomicUsize::new(0);
+/// The title image once it is the known build ([`learn_title`]), whatever the
+/// controls are: what tells its menus, wheels and loading screens from play.
+/// Players on a controller have none of the mouse hooks and need it as much.
+static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static CUM_MOUSE_COUNTS: AtomicPair = AtomicPair::new();
 static MOUSE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -867,10 +871,7 @@ unsafe fn hud_table(base: usize) -> Option<(u64, usize)> {
 /// Whether the title shows its weapon / equipment / radio wheel
 /// (`hud_quick_select`), and no pause or shop menu.
 pub fn is_radial_wheel_active() -> bool {
-    let base = match BASE.load(Ordering::Acquire) {
-        0 => WARP_BASE.load(Ordering::Acquire),
-        base => base,
-    };
+    let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 {
         return false;
     }
@@ -900,10 +901,7 @@ pub fn is_radial_wheel_active() -> bool {
 /// or front-end screen, or play. Play when the title build is not known.
 pub fn pause_state() -> larp_ingame_ui::GamePauseState {
     use larp_ingame_ui::GamePauseState;
-    let base = match BASE.load(Ordering::Acquire) {
-        0 => WARP_BASE.load(Ordering::Acquire),
-        base => base,
-    };
+    let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 {
         return GamePauseState::Playing;
     }
@@ -936,10 +934,7 @@ pub(crate) fn sync_menu_fg_pause() {
 /// Used by keyboard driving overrides so Spacebar and modifiers yield back to
 /// in-vehicle context actions like radial-wheel healing or refueling menus (#114).
 pub fn is_ui_or_wheel_active() -> bool {
-    let base = match BASE.load(Ordering::Acquire) {
-        0 => WARP_BASE.load(Ordering::Acquire),
-        base => base,
-    };
+    let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 {
         return false;
     }
@@ -969,12 +964,28 @@ pub fn refresh_ui_or_wheel_cache() -> bool {
     active
 }
 
+/// Notes the title image at `base` for [`pause_state`] if it is the build
+/// whose data these RVAs are for. False for another one.
+///
+/// # Safety
+/// `base` is the mapped title image.
+unsafe fn learn_title(base: usize) -> bool {
+    let known = image_size(base) > ENGINE_TIME_MS + 4
+        && bytes(base, LOOK_PULL, LOOK_PULL_PROLOGUE.len()) == LOOK_PULL_PROLOGUE;
+    if known {
+        TITLE_BASE.store(base, Ordering::Release);
+    }
+    known
+}
+
 /// Installs direct mouse look on the supported title build when requested by
 /// the mouse settings or by Frame Warp with compatible controls.
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(base: usize) {
+    // SAFETY: the caller's promise.
+    unsafe { learn_title(base) };
     let warp = larp_gpu::framewarp::wanted();
     let direct = wants_direct_camera(
         mouse::mnk_enabled(),
@@ -1029,6 +1040,55 @@ pub unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{AtomicPair, MotionSmoother, SmoothMode, TickLock, parse_direct_camera, same_tick_blend};
+
+    /// A zeroed image of the known build's size with its look function's first
+    /// bytes. Never freed: a test on another thread may still read its flags.
+    fn known_image(prologue: [u8; 8]) -> usize {
+        let size = super::ENGINE_TIME_MS + 0x1000;
+        let base = Box::leak(vec![0u8; size].into_boxed_slice()).as_mut_ptr() as usize;
+        write(base + 0x3c, &0x80u32.to_le_bytes());
+        write(base + 0x80 + 0x50, &(size as u32).to_le_bytes());
+        write(base + super::LOOK_PULL, &prologue);
+        write(base + super::LOCAL_PLAYER, &1u64.to_le_bytes());
+        base
+    }
+
+    fn write(at: usize, bytes: &[u8]) {
+        // SAFETY: `at` is inside the leaked image `known_image` made.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+    }
+
+    /// The menu state came from the mouse hooks' image, so with keyboard and
+    /// mouse off (a controller) every menu read as play and frame generation
+    /// never paused in one.
+    #[test]
+    fn menus_are_known_without_any_mouse_hook() {
+        use larp_ingame_ui::GamePauseState;
+        use std::sync::atomic::Ordering::Relaxed;
+        // SAFETY: both are whole images as `learn_title` reads them.
+        unsafe {
+            assert!(!super::learn_title(known_image([0x90; 8])), "another build's data is not read");
+            assert_eq!(super::pause_state(), GamePauseState::Playing);
+            let base = known_image(super::LOOK_PULL_PROLOGUE);
+            assert!(super::learn_title(base));
+            assert_eq!((super::BASE.load(Relaxed), super::WARP_BASE.load(Relaxed)), (0, 0), "no mouse hook is in");
+            assert!(!super::active());
+            assert_eq!(super::pause_state(), GamePauseState::Playing);
+            for (flag, state) in [
+                (super::USER_PAUSE, GamePauseState::NativePauseMenu),
+                (super::MENU_PAUSE, GamePauseState::NativePauseMenu),
+                (super::UI_FRONTEND_ACTIVE, GamePauseState::Frontend),
+                (super::SYS_PAUSE, GamePauseState::Loading),
+            ] {
+                write(base + flag, &[1]);
+                assert_eq!(super::pause_state(), state);
+                assert!(super::is_ui_or_wheel_active());
+                write(base + flag, &[0]);
+                assert_eq!(super::pause_state(), GamePauseState::Playing);
+            }
+        }
+        super::TITLE_BASE.store(0, Relaxed);
+    }
 
     #[test]
     fn atomic_pair_accumulates_and_drains_signed_deltas_without_carry_leak() {
