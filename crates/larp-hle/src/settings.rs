@@ -2399,9 +2399,10 @@ mod tests {
     }
 
     #[test]
-    fn native_24_by_10_and_16_by_10_output_sizes_are_accepted() {
+    fn native_non_16_by_9_output_sizes_are_accepted() {
         let res = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
         for (name, expected) in [
+            ("3840x1080", (3840, 1080)),
             ("3840x1600", (3840, 1600)),
             ("2560x1080", (2560, 1080)),
             ("2560x1600", (2560, 1600)),

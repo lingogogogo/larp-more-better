@@ -48,6 +48,7 @@ pub const SUPPORTED_RESOLUTIONS: &[&str] = &[
     "2560x1440",
     "2560x1600",
     "3440x1440",
+    "3840x1080",
     "3840x1600",
     "3840x2160",
     "5120x1440",
@@ -3233,8 +3234,8 @@ future_ui_flag = \"keep\"\n";
     }
 
     #[test]
-    fn resolutions_16_10_and_ultra_quality_round_trip_without_downgrade() {
-        for res in ["1920x1200", "2560x1600"] {
+    fn nonstandard_resolutions_and_ultra_quality_round_trip_without_downgrade() {
+        for res in ["1920x1200", "2560x1600", "3840x1080"] {
             assert!(SUPPORTED_RESOLUTIONS.contains(&res), "{res}");
             let mut cfg = LmbConfig::default();
             cfg.set_resolution(res);
