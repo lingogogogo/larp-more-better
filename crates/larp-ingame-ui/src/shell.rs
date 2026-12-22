@@ -47,6 +47,8 @@ pub mod node {
     pub const EXPORT: u32 = 203;
     pub const BUG_BUNDLE: u32 = 204;
     pub const EXIT_GAME: u32 = 205;
+    pub const EXIT_YES: u32 = 206;
+    pub const EXIT_NO: u32 = 207;
     pub const ACH_FILTER_ALL: u32 = 220;
     pub const ACH_FILTER_UNLOCKED: u32 = 221;
     pub const ACH_FILTER_LOCKED: u32 = 222;
@@ -107,6 +109,12 @@ impl HudMode {
 pub enum ToastState {
     Hidden,
     Visible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitChoice {
+    Yes,
+    No,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,7 +326,7 @@ pub struct OverlayShell {
     pause: GamePauseState,
     now: f64,
     sheet_open: bool,
-    exit_confirm: bool,
+    exit_confirm: Option<ExitChoice>,
     sheet: Anim,
     hud_hidden: bool,
     hud_vis: Anim,
@@ -386,7 +394,7 @@ impl OverlayShell {
             pause: GamePauseState::Playing,
             now: t,
             sheet_open: false,
-            exit_confirm: false,
+            exit_confirm: None,
             sheet: Anim::unit(0.0, SPRING_SHEET, t),
             hud_hidden: false,
             hud_vis: Anim::unit(on(hud != HudMode::Off), SPRING_SHEET, t),
@@ -800,7 +808,7 @@ impl OverlayShell {
         }
         self.end_search(t);
         self.sheet_open = false;
-        self.exit_confirm = false;
+        self.exit_confirm = None;
         self.fps_base = None;
         self.input.reset_held();
         self.relayout();
@@ -828,7 +836,9 @@ impl OverlayShell {
     }
 
     fn set_focus(&mut self, i: usize, t: f64, instant: bool) {
-        self.exit_confirm &= i == self.exit_game_slot();
+        if i != self.exit_game_slot() && self.exit_confirm.take().is_some() {
+            self.relayout();
+        }
         self.focus = i;
         let instant = instant || self.reduce_motion();
         self.focus_y.set(i as f32 * ROW_H, t, instant);
@@ -1119,14 +1129,16 @@ impl OverlayShell {
         self.sheet_open && self.focus == self.exit_game_slot()
     }
 
-    fn exit_game(&mut self, t: f64, host: &mut dyn OverlayHost) {
-        if !self.exit_confirm {
-            self.set_focus(self.exit_game_slot(), t, true);
-            self.exit_confirm = true;
-            return;
-        }
-        self.exit_confirm = false;
-        if host.exit_game() {
+    fn ask_exit(&mut self, t: f64) {
+        self.set_focus(self.exit_game_slot(), t, true);
+        self.exit_confirm = Some(ExitChoice::No);
+        self.relayout();
+    }
+
+    fn answer_exit(&mut self, answer: ExitChoice, t: f64, host: &mut dyn OverlayHost) {
+        self.exit_confirm = None;
+        self.relayout();
+        if answer == ExitChoice::Yes && host.exit_game() {
             self.close_sheet(t);
             self.sheet.set(0.0, t, true);
         }
@@ -1312,6 +1324,24 @@ impl OverlayShell {
     }
 
     fn apply(&mut self, action: Action, t: f64, host: &mut dyn OverlayHost) {
+        if let Some(choice) = self.exit_confirm {
+            match action {
+                Action::ToggleSheet => self.close_sheet(t),
+                Action::Back => self.answer_exit(ExitChoice::No, t, host),
+                Action::Nav(Dir::Left) => self.exit_confirm = Some(ExitChoice::Yes),
+                Action::Nav(Dir::Right) => self.exit_confirm = Some(ExitChoice::No),
+                Action::Activate => self.answer_exit(choice, t, host),
+                Action::Click { x, y, displayed } => {
+                    match self.hit(x, y, displayed).map(|hit| hit.node) {
+                        Some(node::EXIT_YES) => self.answer_exit(ExitChoice::Yes, t, host),
+                        Some(node::EXIT_NO | node::SCRIM) => self.answer_exit(ExitChoice::No, t, host),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match action {
             Action::ToggleSheet => {
                 if self.sheet_open {
@@ -1355,7 +1385,7 @@ impl OverlayShell {
                         let idx = self.focus - self.ach_ctrl_base();
                         self.ach_step_control(idx, 1, true, t, host);
                     } else if self.exit_game_focused() {
-                        self.exit_game(t, host);
+                        self.ask_exit(t);
                     } else if self.bundle_focused() {
                         self.request_bug_bundle(t, host);
                     } else if self.export_focused() {
@@ -1364,7 +1394,7 @@ impl OverlayShell {
                 } else {
                     match self.focused() {
                         Some(id) => self.step(id, 1, true, t, host),
-                        None if self.exit_game_focused() => self.exit_game(t, host),
+                        None if self.exit_game_focused() => self.ask_exit(t),
                         None if self.bundle_focused() => {
                             self.request_bug_bundle(t, host);
                         }
@@ -1487,7 +1517,7 @@ impl OverlayShell {
             node::BUG_BUNDLE => {
                 self.request_bug_bundle(t, host);
             }
-            node::EXIT_GAME => self.exit_game(t, host),
+            node::EXIT_GAME => self.ask_exit(t),
             node::ACH_FILTER_ALL => {
                 self.set_focus(0, t, false);
                 self.set_ach_filter(AchievementFilter::All, t);
@@ -3488,9 +3518,71 @@ mod tests {
         r.shell.set_focus(r.shell.exit_game_slot(), r.t, true);
         assert!(r.shell.exit_game_focused());
         r.key(Key::Enter);
-        assert!(r.shell.view().exit_confirm);
+        assert_eq!(r.shell.view().exit_confirm, Some(ExitChoice::No));
         assert_eq!(r.host.exits, 0);
+    }
+
+    #[test]
+    fn desktop_exit_defaults_to_no_and_back_cancels_even_after_selecting_yes() {
+        let mut r = Rig::quiet();
+        r.open_settled();
+        r.shell.set_focus(r.shell.exit_game_slot(), r.t, true);
         r.key(Key::Enter);
+        r.key(Key::Enter);
+        assert_eq!(r.host.exits, 0);
+        assert_eq!(r.shell.view().exit_confirm, None);
+        r.key(Key::Enter);
+        r.key(Key::Left);
+        r.key(Key::Escape);
+        assert!(r.shell.sheet_open && r.shell.exit_confirm.is_none());
+        assert_eq!(r.host.exits, 0);
+        r.pad(PadButton::A);
+        r.pad(PadButton::DpadLeft);
+        r.pad(PadButton::B);
+        assert_eq!(r.host.exits, 0);
+        r.pad(PadButton::A);
+        r.pad(PadButton::DpadLeft);
+        r.pad(PadButton::A);
+        assert_eq!(r.host.exits, 1);
+    }
+
+    #[test]
+    fn native_pause_clears_the_exit_choice_and_f10_reopens_without_it() {
+        let mut r = Rig::quiet();
+        r.open_settled();
+        r.shell.set_focus(r.shell.exit_game_slot(), r.t, true);
+        r.key(Key::Enter);
+        r.key(Key::Left);
+        assert_eq!(r.shell.exit_confirm, Some(ExitChoice::Yes));
+        r.shell.set_pause_state(GamePauseState::NativePauseMenu, r.t);
+        assert_eq!(r.shell.sheet_state(), SheetState::Closed);
+        assert_eq!(r.key(Key::Enter), Verdict::Pass);
+        r.key(Key::F10);
+        assert_eq!(r.shell.sheet_state(), SheetState::Open);
+        assert_eq!(r.shell.exit_confirm, None);
+        assert_eq!(r.host.exits, 0);
+    }
+
+    #[test]
+    fn desktop_exit_requires_a_presented_yes_and_drops_stale_clicks() {
+        let mut r = Rig::quiet();
+        let initial = r.open_settled();
+        let exit = r.hit_center(node::EXIT_GAME, None);
+        r.click(exit, initial);
+        r.click(exit, initial);
+        assert_eq!(r.shell.exit_confirm, Some(ExitChoice::No));
+        r.build();
+        let prompt = r.packet.stamp();
+        let yes = r.hit_center(node::EXIT_YES, None);
+        let no = r.hit_center(node::EXIT_NO, None);
+        r.click(no, prompt);
+        r.click(yes, prompt);
+        assert_eq!(r.host.exits, 0);
+        assert!(r.shell.sheet_open && r.shell.exit_confirm.is_none());
+        r.build();
+        r.click(exit, r.packet.stamp());
+        r.build();
+        r.click(yes, r.packet.stamp());
         assert_eq!(r.host.exits, 1);
     }
 

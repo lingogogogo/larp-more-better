@@ -14,7 +14,7 @@ use crate::line::Line;
 use crate::prewarm::{self, PrewarmLook, PrewarmView};
 use crate::restart::PendingSet;
 use crate::settings::{Control, IdSet, Rows, SETTING_COUNT, SettingId, Settings, Tab, When, row_disabled_reason, value};
-use crate::shell::{UndoRecord, ViewMode, node};
+use crate::shell::{ExitChoice, UndoRecord, ViewMode, node};
 use crate::telemetry::{
     FgHealth, PerfStats, PerfStatus, SPARK_FRAMES, base_and_output_fps, base_and_output_low1_fps,
 };
@@ -49,7 +49,8 @@ const VISIBLE: f32 = 0.002;
 const BLURB_H: f32 = 92.0;
 const EXPORT_H: f32 = 34.0;
 pub const EXPORT_LABEL: &str = "Export Preset";
-pub const EXIT_GAME_LABEL: &str = "Exit Game";
+pub const EXIT_GAME_LABEL: &str = "Exit to Desktop";
+const EXIT_WARNING: &str = "Exit to desktop? Unsaved progress will be lost.";
 const FOOTER_TYPE: TypeToken = TypeToken {
     size: 15.0,
     line: 20.0,
@@ -144,7 +145,7 @@ pub struct View {
     pub sheet: f32,
     pub sheet_open: bool,
     pub native_pause: bool,
-    pub exit_confirm: bool,
+    pub exit_confirm: Option<ExitChoice>,
     pub tab: Tab,
     pub tab_pos: f32,
     pub mode: ViewMode,
@@ -364,26 +365,35 @@ fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>)
         }
     }
     let total_w = right - x + 24.0;
-    let third = (total_w - GAP * 2.0) / 3.0;
-    export_button(p, v, Rect::new(x - 12.0, export_y, third, EXPORT_H));
-    bundle_button(
-        p,
-        v,
-        Rect::new(x - 12.0 + third + GAP, export_y, third, EXPORT_H),
-    );
-    exit_game_button(
-        p,
-        v,
-        Rect::new(x - 12.0 + (third + GAP) * 2.0, export_y, third, EXPORT_H),
-    );
+    if let Some(choice) = v.exit_confirm {
+        // Keep No under the original Exit button so a double click cannot quit.
+        let half = (total_w - GAP) * 0.5;
+        let yes = Rect::new(x - 12.0, export_y, half, EXPORT_H);
+        let no = Rect::new(yes.x + half + GAP, export_y, half, EXPORT_H);
+        draw_footer_button(p, yes, choice == ExitChoice::Yes, "Yes", node::EXIT_YES);
+        draw_footer_button(p, no, choice == ExitChoice::No, "No", node::EXIT_NO);
+    } else {
+        let third = (total_w - GAP * 2.0) / 3.0;
+        export_button(p, v, Rect::new(x - 12.0, export_y, third, EXPORT_H));
+        bundle_button(
+            p,
+            v,
+            Rect::new(x - 12.0 + third + GAP, export_y, third, EXPORT_H),
+        );
+        exit_game_button(
+            p,
+            v,
+            Rect::new(x - 12.0 + (third + GAP) * 2.0, export_y, third, EXPORT_H),
+        );
+    }
     p.rect(
         Rect::new(x, footer_top, right - x, 1.0),
         vd::BORDER_HAIRLINE,
         0.0,
     );
     let cy = footer_top + FOOTER_H * 0.5;
-    if v.exit_confirm {
-        p.text("Exit to Desktop? Press Enter/A again to confirm", x, cy + 5.0, FOOTER_TYPE, vd::TEXT_PRIMARY, false);
+    if v.exit_confirm.is_some() {
+        p.text(EXIT_WARNING, x, cy + 5.0, FOOTER_TYPE, vd::TEXT_PRIMARY, false);
     } else {
         glyph_bar(p, v, x, cy);
     }
@@ -403,7 +413,11 @@ fn exit_game_button(p: &mut Painter, v: &View, r: Rect) {
 }
 
 fn footer_button(p: &mut Painter, v: &View, r: Rect, slot: usize, label: &str, node: u32) {
-    if v.sheet_open && v.focus_visible && v.focus == slot {
+    draw_footer_button(p, r, v.sheet_open && v.focus_visible && v.focus == slot, label, node);
+}
+
+fn draw_footer_button(p: &mut Painter, r: Rect, focused: bool, label: &str, node: u32) {
+    if focused {
         focus_frame(p, r);
     } else {
         p.rect(r, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_PILL);
@@ -3008,6 +3022,9 @@ mod tests {
             let w = p.measure(label, FOOTER_TYPE, false);
             assert!(w + 24.0 <= half, "{label} is {w:.0} wide in a {half:.0} button");
         }
+        let third = (SHEET_MIN_W - 2.0 * PAD + 24.0 - GAP * 2.0) / 3.0;
+        assert!(p.measure(EXIT_GAME_LABEL, FOOTER_TYPE, false) + 16.0 <= third);
+        assert!(p.measure(EXIT_WARNING, FOOTER_TYPE, false) <= SHEET_MIN_W - 2.0 * PAD);
         assert!(bundle::BUTTON_LABEL.contains(bundle::HOTKEY));
     }
 

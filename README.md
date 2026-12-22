@@ -10,6 +10,8 @@ General-purpose Windows x64 compatibility and translation runtime for Xbox Serie
 
 Extract `LarpMoreBetter-0.8.1.zip` into a fresh folder and open `larp-launcher.exe`. Select your title directory (containing `MicrosoftGame.config` or the title executable), choose a hardware preset and click **Play**. Press **F10** in-game to open settings. The launcher and the F10 menu share `lmb.toml`.
 
+Save before quitting. On supported builds, **Esc** opens the game's pause menu with its own exit option. You can also choose **F10 > Exit to Desktop**. The prompt defaults to **No**. Choose **Yes** to quit, or press **Esc** or controller **B** to cancel.
+
 The single ZIP includes the launcher at the top level, both engine builds in `bin/` and a quick-start guide in `README.txt`. The launcher selects `bin/larp-znver5.exe` on AMD Zen 5 and `bin/larp.exe` on other supported x86-64-v3 CPUs.
 
 On NVIDIA GPUs, accept the one-time Windows administrator prompt to set the game's driver shader cache to 2048 MiB. If you decline, you can retry from the launcher.
