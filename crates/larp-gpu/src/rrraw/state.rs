@@ -781,6 +781,9 @@ impl BeerPasses {
     }
 }
 
+/// See [`BeerWork::stamp_verdict`].
+type StampVerdict = (bool, bool, u32, u32);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BeerWork {
     frame: BootFrame,
@@ -789,7 +792,6 @@ struct BeerWork {
     hit: bool,
     reconstructed: bool,
     stamp: Option<bool>,
-    stamp_logged: Option<(bool, bool, u32, u32)>,
     pending_reports: usize,
     failure: Option<Taint>,
 }
@@ -837,22 +839,12 @@ impl BeerWork {
         (self.completed.layers, self.completed.layer_attempts)
     }
 
-    fn log_stamp_verdict(&mut self) {
-        if let Some(matched) = self.stamp && self.pending_reports == 0 {
-            let raw = self.raw();
-            let (layers_ok, layers_attempted) = self.layer_counts();
-            let verdict = (matched, raw, layers_ok, layers_attempted);
-            if self.stamp_logged.replace(verdict) == Some(verdict) {
-                return;
-            }
-            tracing::info!(
-                frame = self.frame.sequence, generation = self.frame.generation,
-                serial = self.frame.id, matched, raw, energy = self.completed.energy,
-                layers_ok, layers_attempted,
-                hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
-                "LARP_RR_RAW_STAMP_VERDICT"
-            );
-        }
+    /// Whether the stamp matched, whether the frame is raw, and its layers
+    /// recorded and attempted, once all are known.
+    fn stamp_verdict(&self) -> Option<StampVerdict> {
+        let matched = self.stamp.filter(|_| self.pending_reports == 0)?;
+        let (layers_ok, layers_attempted) = self.layer_counts();
+        Some((matched, self.raw(), layers_ok, layers_attempted))
     }
 }
 
@@ -862,6 +854,8 @@ struct Beer {
     reset_pending: bool,
     frames: std::collections::VecDeque<BeerWork>,
     reports: std::collections::VecDeque<BootReport>,
+    /// The verdict logged last, of any frame.
+    stamp_logged: Option<StampVerdict>,
 }
 
 struct BootReport {
@@ -878,7 +872,10 @@ pub(crate) enum BootNote {
 
 impl Beer {
     const fn new() -> Self {
-        Self { generation: 1, next_id: 0, reset_pending: true, frames: std::collections::VecDeque::new(), reports: std::collections::VecDeque::new() }
+        Self {
+            generation: 1, next_id: 0, reset_pending: true, frames: std::collections::VecDeque::new(),
+            reports: std::collections::VecDeque::new(), stamp_logged: None,
+        }
     }
 
     fn frame(&mut self, sequence: u64, knobs: Knobs) -> BootFrame {
@@ -903,7 +900,7 @@ impl Beer {
         self.frames.retain(|work| work.frame.sequence.saturating_add(64) >= sequence);
         self.frames.push_back(BeerWork {
             frame, recorded: BeerPasses::default(), completed: BeerPasses::default(),
-            hit: false, reconstructed: false, stamp: None, stamp_logged: None, pending_reports: 0, failure: None,
+            hit: false, reconstructed: false, stamp: None, pending_reports: 0, failure: None,
         });
         frame
     }
@@ -928,7 +925,7 @@ impl Beer {
             if ran == Some(true) && let Some(failure) = work.completed.note(report.note) {
                 work.failure.get_or_insert(failure);
             }
-            work.log_stamp_verdict();
+            self.log_stamp_verdict(report.frame);
         }
     }
 
@@ -943,6 +940,26 @@ impl Beer {
 
     fn work(&mut self, frame: BootFrame) -> Option<&mut BeerWork> {
         self.frames.iter_mut().find(|work| work.frame == frame)
+    }
+
+    /// Logs `frame`'s verdict if it differs from the one logged last: the same
+    /// line every frame would push the rest out of the log a bug report keeps
+    /// (#488). Whether it logged.
+    fn log_stamp_verdict(&mut self, frame: BootFrame) -> bool {
+        let Some(work) = self.work(frame).copied() else { return false };
+        let Some(verdict) = work.stamp_verdict() else { return false };
+        if self.stamp_logged.replace(verdict) == Some(verdict) {
+            return false;
+        }
+        let (matched, raw, layers_ok, layers_attempted) = verdict;
+        tracing::info!(
+            frame = frame.sequence, generation = frame.generation,
+            serial = frame.id, matched, raw, energy = work.completed.energy,
+            layers_ok, layers_attempted,
+            hit = work.hit, reconstructed = work.reconstructed, siblings = work.completed.siblings,
+            "LARP_RR_RAW_STAMP_VERDICT"
+        );
+        true
     }
 }
 
@@ -1063,9 +1080,9 @@ pub(crate) fn submitted_stamp_serial(serial: u64) -> u64 {
 pub(crate) fn stamped(serial: u64, matched: bool) {
     if boot_mode() {
         let mut beer = beer();
-        if let Some(work) = beer.completed_stamp(serial, matched) {
+        if let Some(frame) = beer.completed_stamp(serial, matched).map(|work| work.frame) {
             // The original present may already have logged while its fence was pending.
-            work.log_stamp_verdict();
+            beer.log_stamp_verdict(frame);
         }
         return;
     }
@@ -2863,8 +2880,29 @@ mod tests {
         for recorded in [true, false] {
             assert_eq!(work.completed.note(BootNote::Producer(Producer::Layer { recorded })), None);
         }
-        work.log_stamp_verdict();
-        assert_eq!(work.stamp_logged, Some((true, true, 1, 2)));
+        assert_eq!(work.stamp_verdict(), Some((true, true, 1, 2)));
+        assert!(beer.log_stamp_verdict(frame));
+        assert_eq!(beer.stamp_logged, Some((true, true, 1, 2)));
+    }
+
+    /// Frames that end the same way log once between them; a change logs, and
+    /// so does the change back.
+    #[test]
+    fn the_verdict_is_logged_when_it_changes_not_every_frame() {
+        let mut beer = Beer::new();
+        let mut logged = |sequence: u64, matched: bool| {
+            let frame = beer.frame(sequence, Knobs::BOOT);
+            let work = beer.work(frame).unwrap();
+            work.hit = true;
+            work.reconstructed = true;
+            work.completed.energy = 1;
+            work.completed.siblings = program_bit(OPAQUE) | program_bit(MATERIAL);
+            assert!(!beer.log_stamp_verdict(frame), "no verdict without a stamp");
+            beer.completed_stamp(frame.id, matched).unwrap();
+            beer.log_stamp_verdict(frame)
+        };
+        let lines = (0..300).filter(|&at| logged(at, at != 200)).collect::<Vec<_>>();
+        assert_eq!(lines, [0, 200, 201]);
     }
 
     #[test]
