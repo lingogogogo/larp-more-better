@@ -188,22 +188,34 @@ pub fn check(
     Ok(())
 }
 
+const NOT_A_DLL: &str = "the file is not a 64-bit Windows DLL";
+
 fn verify(p: &Path, nvidia: bool) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut f = fs::File::open(p)?;
     let mut header = [0u8; 64];
     f.read_exact(&mut header)?;
-    ensure!(&header[..2] == b"MZ");
+    ensure!(&header[..2] == b"MZ", NOT_A_DLL);
     let offset = u32::from_le_bytes(header[60..64].try_into()?) as u64;
-    ensure!(offset >= 64);
+    ensure!(offset >= 64, NOT_A_DLL);
     f.seek(SeekFrom::Start(offset))?;
     let mut nt = [0u8; 176];
     f.read_exact(&mut nt)?;
-    ensure!(&nt[..6] == b"PE\0\0\x64\x86" && nt[23] & 0x20 != 0 && nt[24..26] == [11, 2]);
+    ensure!(
+        &nt[..6] == b"PE\0\0\x64\x86" && nt[23] & 0x20 != 0 && nt[24..26] == [11, 2],
+        NOT_A_DLL
+    );
     if nvidia {
         let offset = u32::from_le_bytes(nt[168..172].try_into()?) as u64;
         let size = u32::from_le_bytes(nt[172..176].try_into()?) as u64;
-        ensure!(offset > 0 && size >= 8 && offset + size <= f.metadata()?.len());
+        ensure!(
+            offset > 0 && size >= 8,
+            "the file has no signature. Modified and community builds are not accepted; use the original file signed by NVIDIA"
+        );
+        ensure!(
+            offset + size <= f.metadata()?.len(),
+            "the file is cut short. Copy or download it again"
+        );
         #[cfg(windows)]
         signer(p)?;
     }
@@ -286,6 +298,42 @@ mod tests {
         assert!(verify(&f, true).is_err());
         fs::write(&f, b"MZinvalid").unwrap();
         assert!(verify(&f, true).is_err())
+    }
+
+    /// The smallest file with the headers `verify` reads: a 64-bit DLL whose
+    /// signature is `size` bytes at `offset`.
+    fn dll(offset: u32, size: u32) -> Vec<u8> {
+        let mut f = vec![0u8; 64 + 176];
+        f[..2].copy_from_slice(b"MZ");
+        f[60..64].copy_from_slice(&64u32.to_le_bytes());
+        let nt = &mut f[64..];
+        nt[..6].copy_from_slice(b"PE\0\0\x64\x86");
+        nt[23] = 0x20;
+        nt[24..26].copy_from_slice(&[11, 2]);
+        nt[168..172].copy_from_slice(&offset.to_le_bytes());
+        nt[172..176].copy_from_slice(&size.to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn a_refused_file_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("nvngx_dlssnr.dll");
+        let why = |bytes: &[u8], nvidia| {
+            fs::write(&f, bytes).unwrap();
+            verify(&f, nvidia).map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(why(&dll(0, 0), false), Ok(()));
+        assert!(
+            why(&dll(0, 0), true)
+                .unwrap_err()
+                .contains("has no signature")
+        );
+        assert!(why(&dll(240, 64), true).unwrap_err().contains("cut short"));
+        assert_eq!(why(&[0u8; 240], true).unwrap_err(), NOT_A_DLL);
+        let mut x86 = dll(0, 0);
+        x86[68..70].copy_from_slice(&[0x4c, 0x01]);
+        assert_eq!(why(&x86, true).unwrap_err(), NOT_A_DLL);
     }
 
     #[test]
