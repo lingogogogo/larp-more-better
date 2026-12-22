@@ -4770,13 +4770,17 @@ fn note_legacy_elision(update: impl FnOnce(&mut v2_bind::Elisions)) {
 }
 
 impl Sent {
+    #[inline(always)]
     fn fast_mut(&mut self) -> Option<&mut v2_bind::FastSent> {
         if v2_bind::enabled() {
             #[cfg(test)]
             for point in &mut self.had {
                 point.iter_mut().for_each(|h| h.kind = 0);
             }
-            Some(self.fast.get_or_insert_with(|| Box::new(v2_bind::FastSent::new())))
+            if self.fast.is_none() {
+                self.init_fast();
+            }
+            self.fast.as_deref_mut()
         } else {
             #[cfg(test)]
             if let Some(fast) = self.fast.as_deref_mut() {
@@ -4784,6 +4788,12 @@ impl Sent {
             }
             None
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn init_fast(&mut self) {
+        self.fast = Some(Box::new(v2_bind::FastSent::new()));
     }
 
     /// A root signature was set at the bind point: none of its arguments is
@@ -15672,19 +15682,30 @@ fn walked(entry: u32, found: &Entry) -> u32 {
 impl Built {
     /// Sets `owed` and `owing` by the entries that are [`OWED`].
     fn owe(&mut self) {
-        self.owing.clear();
-        self.owing.resize(self.words.len().div_ceil(64), 0);
-        self.owed = 0;
+        let need = self.words.len().div_ceil(64);
+        if self.owing.len() == need {
+            self.owing.fill(0);
+        } else {
+            self.owing.clear();
+            self.owing.resize(need, 0);
+        }
+        let mut owed = 0u32;
+        let owing = self.owing.as_mut_slice();
         for &e in &self.entries {
             if e & OWED != 0 {
                 let k = (e & crate::tablefill::INDEX) as usize;
-                self.owing[k / 64] |= 1 << (k % 64);
-                self.owed += 1;
+                let word = k >> 6;
+                if let Some(slot) = owing.get_mut(word) {
+                    *slot |= 1u64 << (k & 63);
+                }
+                owed += 1;
             }
         }
+        self.owed = owed;
     }
 
     /// Whether the entry at slot `k` of the table is owed.
+    #[inline(always)]
     fn owes(&self, k: u32) -> bool {
         self.owing.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0)
     }
@@ -15782,8 +15803,15 @@ fn readable(
         return Some(Steady::Any);
     }
     let mut steady = None;
+    // Check staged buffer answer first: `KeptTarget::Buffer` and `KeptTarget::Texture`
+    // are mutually exclusive, so staged buffers skip `Taken::texture()` and `placed_texture()`.
+    let staged_answer = staged.and_then(crate::descriptor::stage::Taken::answer);
     // A texture view's resolution, kept by its staged view.
-    let kept = staged.and_then(crate::descriptor::stage::Taken::texture);
+    let kept = if staged_answer.is_some() {
+        None
+    } else {
+        staged.and_then(crate::descriptor::stage::Taken::texture)
+    };
     #[cfg(feature = "diagnostics")]
     if let Some(kept) = kept {
         use crate::descriptor::host::texture_check;
@@ -15791,18 +15819,22 @@ fn readable(
         texture_check::compare(view, kept);
     }
     let fresh_placed;
-    let placed = match kept {
-        Some(kept) => kept.placed.as_deref(),
-        None => {
-            fresh_placed = crate::descriptor::host::placed_texture(view);
-            fresh_placed.as_ref()
+    let placed = if staged_answer.is_some() {
+        None
+    } else {
+        match kept {
+            Some(kept) => kept.placed.as_deref(),
+            None => {
+                fresh_placed = crate::descriptor::host::placed_texture(view);
+                fresh_placed.as_ref()
+            }
         }
     };
     let view = placed.unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
     let fresh;
-    let copy = match staged.and_then(crate::descriptor::stage::Taken::answer) {
+    let copy = match staged_answer {
         Some((resolved, _stamp, _range)) => {
             #[cfg(feature = "diagnostics")]
             {
@@ -15889,6 +15921,10 @@ fn readable(
                 }
             }
         }
+        // Resolved buffer views never have a texture host side: skip TextureSide::of().
+        #[cfg(feature = "diagnostics")]
+        drawstat::add(found, 1);
+        return steady;
     }
     #[cfg(feature = "diagnostics")]
     if found == drawstat::OTHER && view.is_buffer() {

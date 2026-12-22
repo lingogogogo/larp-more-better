@@ -3237,9 +3237,25 @@ mod used_lately_tests {
     }
 }
 
+#[inline(always)]
 fn held_lately_64() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("LARP_HELD_LATELY_64").as_deref() != Ok("0"))
+    const UNREAD: u8 = 0;
+    const OFF: u8 = 1;
+    const ON: u8 = 2;
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UNREAD);
+    match STATE.load(Ordering::Relaxed) {
+        ON => true,
+        OFF => false,
+        _ => init_held_lately_64(&STATE),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn init_held_lately_64(state: &std::sync::atomic::AtomicU8) -> bool {
+    let on = std::env::var("LARP_HELD_LATELY_64").as_deref() != Ok("0");
+    state.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    on
 }
 
 static WAVE_LANE_MIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -19546,6 +19562,7 @@ impl HostList {
     /// place in `held_lately` takes no lock (a table's entries ask once per
     /// list and view, `crate::draw`'s `Seen`; root views, vertex buffers
     /// and the heap pass ask at their every use).
+    #[inline]
     pub(crate) fn hold_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
         let copy = std::sync::Arc::as_ptr(shadow) as usize;
         let hashed = held_lately_64();
@@ -19557,30 +19574,46 @@ impl HostList {
         };
         let hit = first_slot.load(Ordering::Relaxed) == copy
             || second_slot.is_some_and(|slot| slot.load(Ordering::Relaxed) == copy);
-        let first = if hit {
-            false
-        } else {
-            let mut deferred = self.deferred();
-            let first = match deferred.copies_held.entry(copy) {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    v.insert(shadow.clone());
-                    true
-                }
-                std::collections::hash_map::Entry::Occupied(_) => false,
-            };
-            let previous = first_slot.load(Ordering::Relaxed);
-            if let Some(slot) = second_slot
-                && previous != copy
+        if hit {
+            #[cfg(feature = "diagnostics")]
             {
-                slot.store(previous, Ordering::Relaxed);
+                use crate::descriptor::host::drawstat;
+                drawstat::add(drawstat::HELD_LATELY_HITS, 1);
+                drawstat::add(drawstat::COPIES_HELD_AGAIN, 1);
             }
-            first_slot.store(copy, Ordering::Relaxed);
-            first
+            return false;
+        }
+        self.hold_copy_slow(shadow, copy, first_slot, second_slot)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_copy_slow(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        copy: usize,
+        first_slot: &std::sync::atomic::AtomicUsize,
+        second_slot: Option<&std::sync::atomic::AtomicUsize>,
+    ) -> bool {
+        let mut deferred = self.deferred();
+        let first = match deferred.copies_held.entry(copy) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(shadow.clone());
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(_) => false,
         };
+        let previous = first_slot.load(Ordering::Relaxed);
+        if let Some(slot) = second_slot
+            && previous != copy
+        {
+            slot.store(previous, Ordering::Relaxed);
+        }
+        first_slot.store(copy, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
             use crate::descriptor::host::drawstat;
-            drawstat::add(if hit { drawstat::HELD_LATELY_HITS } else { drawstat::HELD_LATELY_MISSES }, 1);
+            drawstat::add(drawstat::HELD_LATELY_MISSES, 1);
             drawstat::add(if first { drawstat::COPIES_HELD } else { drawstat::COPIES_HELD_AGAIN }, 1);
         }
         first
