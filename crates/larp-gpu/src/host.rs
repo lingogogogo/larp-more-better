@@ -11582,12 +11582,15 @@ impl Host {
             // whose queue runs behind the copies: the copies they go into,
             // and the upload buffers of their own (an arena's piece is kept
             // by its arena until then).
+            let mut uploads = Vec::new();
+            let mut copies = Vec::with_capacity(up.len());
             for send in up {
                 if send.own_buffer() {
-                    retire(send.upload);
+                    uploads.push(send.upload);
                 }
-                retire(send.copy);
+                copies.push(send.copy);
             }
+            retire((uploads, copies));
         }
         if owned.is_empty() {
             return;
@@ -11623,14 +11626,18 @@ impl Host {
             fail(format_args!("readback objects' bytes could not be sent up ({e})"));
         }
         self.card_sent(crate::queues::GRAPHICS);
-        let mut held: Vec<std::sync::Arc<crate::shadow::Shadow>> = Vec::new();
+        let mut own_uploads = Vec::new();
+        let mut held: Vec<std::sync::Arc<crate::shadow::Shadow>> = Vec::with_capacity(owned.len());
         for send in owned {
             // Until this submission has finished (it is counted started);
             // an arena's piece is kept by its arena until then.
             if send.own_buffer() {
-                retire(send.upload);
+                own_uploads.push(send.upload);
             }
             held.push(send.copy);
+        }
+        if !own_uploads.is_empty() {
+            retire(own_uploads);
         }
         keep_small(number, (lease, list), held);
     }
