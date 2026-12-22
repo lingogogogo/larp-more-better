@@ -4,7 +4,8 @@
 
 ## 1. Mouse & Keyboard (`LARP_CONTROLS=auto|mnk|pad`)
 
-Auto mode accepts keyboard, mouse and controller input together by default (`mixed_input = on` in `options.ini`). Customize keyboard bindings in `bindings.ini`.
+Auto mode accepts keyboard, mouse and controller input together by default.
+Refer to [Customizing keybinds and sensitivity](#customizing-keybinds-and-sensitivity) to change keyboard bindings in `lmb.toml`.
 
 ### Capturing & Releasing the Mouse
 
@@ -65,7 +66,33 @@ Mouse movement normally feeds the right stick as a *speed* (it springs back to t
 
 ### Customizing keybinds and sensitivity
 
-Edit the bundled `bindings.ini` beside `options.ini` or change the controls in F10. Set `LARP_BINDINGS_INI` in `env.ini` to use another bindings file. Existing `controls.ini` files are also supported.
+When the game uses `lmb.toml`, it ignores `bindings.ini` and `controls.ini`.
+
+To use ZQSD for movement on an AZERTY keyboard, follow these steps.
+
+1. Close the game and the launcher.
+2. Open `lmb.toml` next to `larp-launcher.exe`.
+3. Update the entries in the two sections below. Add missing entries. Do not repeat a section or key.
+
+   ```toml
+   [controls]
+   preset = "custom"
+
+   [controls.bindings]
+   move_up = "Z"
+   move_left = "Q"
+   move_down = "S"
+   move_right = "D"
+   aim_key = "W"
+   cover = "A"
+   ```
+
+4. Check your other bindings for conflicts. This example moves aim from Z to W and cover from Q to A.
+5. Save the file.
+6. Start the game from the launcher.
+
+If the game does not use `lmb.toml`, you can still use `bindings.ini` or `controls.ini`.
+Set `LARP_BINDINGS_INI` to select a different bindings file.
 
 ### Live button icons
 
