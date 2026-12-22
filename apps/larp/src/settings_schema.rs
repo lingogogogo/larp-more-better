@@ -499,6 +499,12 @@ mod tests {
             assert_eq!(text(&row(key), "when"), "now", "{key}");
         }
         assert_eq!(text(&row("fg_backend"), "when"), "start");
+        let camera = row("fg_camera");
+        assert_eq!(text(&camera, "when"), "start");
+        assert_eq!(text(&camera, "group"), "look.tab.frames");
+        assert_eq!(text(&camera, "env"), "LARP_FG_CAMERA");
+        assert_eq!(text(&camera, "default"), "projection");
+        assert_eq!(camera["domain"], enum_domain(["projection", "synced", "real"]));
         assert_eq!(row("depth_of_field").get("env"), Some(&Json::from("LARP_DOF")));
         assert_eq!(row("mixed_input")["default"], Json::Null);
         for key in ["advisor", "perf_overlay"] {
