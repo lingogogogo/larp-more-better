@@ -167,6 +167,7 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_XMEM_LAZY_COMMIT` | `0`, `1` | `1` | Reserves section-backed memory and commits mapped views on demand. |
 | `LARP_DEEP_BARRIERS` | `0`, `1` | `0` | Narrows D3D12 Enhanced Barrier synchronization and access scopes. |
 | `LARP_RT_TL_REFIT` | `0`, `1` | `1` under Wine, `0` elsewhere | Updates top-level ray-tracing structures in place between full builds. Saves build time, but tracing becomes far slower if the title reorders its instances. |
+| `LARP_RT_ULTRA` | `off`, `auto`, `crisp`, `max`, `raw`, `rr`, `gi` | `off` | Live ray tracing presets. `gi` shortens the history of global illumination and local shadows only, so light and shadow trail less behind what moves. It adds no rays and leaves reflections alone; the picture can be noisier. `auto` is `crisp`, `rr` is `raw`. |
 | `LARP_RT_OWN_COMPACTION` | `0`, `1` | Auto by adapter | Enables compaction of owned ray-tracing acceleration structures. Auto enables it on NVIDIA and leaves it off on AMD. |
 | `LARP_CARD_CLOCK` | `0`, `1` | `0` | Enables GPU queue busy-time sampling for performance reports and the overlay. |
 | `LARP_CORES` | `fast`, `free`, `title`, `spread`, `tiers` | `fast` | CPU placement policy. `tiers` opts into three-tier placement on hybrid CPUs. |
