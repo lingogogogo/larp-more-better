@@ -257,10 +257,13 @@ pub fn install_vise_online(
 
     if expected_sha.is_none()
         && let Some(sums_url) = &info.checksums_url
-        && let Ok(sums_bytes) = client.get_bytes(sums_url, 512 << 10)
-        && let Ok(text) = std::str::from_utf8(&sums_bytes)
-        && let Ok(map) = parse_sha256sums(text)
     {
+        let sums_bytes = client
+            .get_bytes(sums_url, 512 << 10)
+            .context("Could not download the VISE release's checksum list")?;
+        let text = std::str::from_utf8(&sums_bytes)
+            .context("The VISE release's checksum list is not text")?;
+        let map = parse_sha256sums(text)?;
         expected_sha = map
             .iter()
             .find(|(k, _)| {
@@ -272,6 +275,13 @@ pub fn install_vise_online(
             })
             .map(|(_, h)| h.clone());
     }
+    // The bundle's DLLs run inside the game: nothing downloaded is installed unverified.
+    let expected_sha = expected_sha.with_context(|| {
+        format!(
+            "The VISE release lists no SHA-256 for {}; not installed. Use Import ZIP… for a bundle you trust",
+            info.asset_name
+        )
+    })?;
 
     if let Some(p) = progress {
         p.store(35, Ordering::Relaxed);
@@ -283,7 +293,7 @@ pub fn install_vise_online(
         p.store(75, Ordering::Relaxed);
     }
 
-    let res = install_vise_from_zip_bytes(root, &zip_bytes, expected_sha.as_deref(), cfg)?;
+    let res = install_vise_from_zip_bytes(root, &zip_bytes, Some(&expected_sha), cfg)?;
     if let Some(p) = progress {
         p.store(100, Ordering::Relaxed);
     }
@@ -999,6 +1009,46 @@ mod tests {
                 None => bail!("404 {url}"),
             }
         }
+    }
+
+    #[test]
+    fn vise_online_install_needs_a_matching_checksum() -> Result<()> {
+        const ZIP: &str = "VISE-Runner-Bundle-0.7.1-windows-x64.zip";
+        let zip = build_synthetic_vise_zip("0.7.1", false);
+        let good = format!("{:x}  {ZIP}\n", Sha256::digest(&zip));
+        let install = |sums: Option<Result<Vec<u8>, String>>| {
+            let d = tempfile::tempdir().unwrap();
+            let listed = sums.as_ref().map_or(String::new(), |_| {
+                r#", {"name": "SHA256SUMS.txt", "browser_download_url": "https://dl.test/sums"}"#.into()
+            });
+            let api = format!(
+                r#"{{"tag_name": "v0.7.1", "html_url": "https://dl.test", "assets": [
+                    {{"name": "{ZIP}", "browser_download_url": "https://dl.test/zip"}}{listed}]}}"#
+            );
+            let mut pages = BTreeMap::from([
+                (DEFAULT_VISE_RELEASE_API.to_string(), Ok(api.into_bytes())),
+                ("https://dl.test/zip".to_string(), Ok(zip.clone())),
+            ]);
+            if let Some(sums) = sums {
+                pages.insert("https://dl.test/sums".to_string(), sums);
+            }
+            let result = install_vise_online(d.path(), &LmbConfig::default(), &MockHttp(pages), None);
+            (result.map(|r| r.version), d.path().join("bin").exists())
+        };
+
+        let (done, installed) = install(Some(Ok(good.clone().into_bytes())));
+        assert_eq!(done?, "0.7.1");
+        assert!(installed);
+        for (case, sums) in [
+            ("no list", None),
+            ("list not reached", Some(Err("503".to_string()))),
+            ("another file's", Some(Ok(good.replace(ZIP, "other.zip").into_bytes()))),
+            ("wrong", Some(Ok(format!("{}  {ZIP}\n", "0".repeat(64)).into_bytes()))),
+        ] {
+            let (done, installed) = install(sums);
+            assert!(done.is_err() && !installed, "{case}");
+        }
+        Ok(())
     }
 
     #[test]
