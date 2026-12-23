@@ -21870,9 +21870,76 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<u64>,
     intervals: Vec<u32>,
+    /// The longest of those frames.
+    longest: Option<LongFrame>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+}
+
+/// A frame and what it did, for the log's line about the longest one.
+#[derive(Clone, Copy)]
+struct LongFrame {
+    frame: larp_core::flight::FlightFrame,
+    us: u32,
+    /// Microseconds its submissions waited for the card.
+    card_wait_us: u64,
+    textures: u64,
+}
+
+impl LongFrame {
+    /// The line, if the frame took over half as long again as the median one.
+    fn text(&self, median_us: u32, freq: u64) -> Option<String> {
+        if u64::from(self.us) * 2 <= u64::from(median_us) * 3 {
+            return None;
+        }
+        let ms = |us: u64| us as f64 / 1e3;
+        let [before, sending, present] =
+            self.frame.parts_us(freq).map(|p| p.map_or_else(|| "?".to_owned(), |us| format!("{:.1}", ms(us))));
+        Some(format!(
+            "  the longest of them, {:.1} ms: {before} ms before its first submission, {sending} ms from there to the \
+             present call, {present} ms in the present; of these, {:.1} ms waiting for pipelines and {:.1} ms for the \
+             card; {} submissions, {} draws, {} textures made, {} ray tracing structures compacted",
+            ms(u64::from(self.us)),
+            ms(self.frame.pso_wait_us),
+            ms(self.card_wait_us),
+            self.frame.submits,
+            self.frame.draws,
+            self.textures,
+            self.frame.rt_compact_count,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod long_frame_tests {
+    use super::LongFrame;
+
+    #[test]
+    fn the_longest_frame_is_told_by_its_parts_and_only_when_it_stands_out() {
+        let frame = larp_core::flight::FlightFrame {
+            prev_present_end: 1_000,
+            first_submit_begin: 42_000,
+            present_call: 61_000,
+            present_end: 69_000,
+            pso_wait_us: 1_200,
+            rt_compact_count: 7,
+            draws: 4210,
+            submits: 23,
+            ..Default::default()
+        };
+        let long = LongFrame { frame, us: 68_000, card_wait_us: 2_500, textures: 312 };
+        assert_eq!(
+            long.text(33_300, 1_000_000).unwrap(),
+            "  the longest of them, 68.0 ms: 41.0 ms before its first submission, 19.0 ms from there to the present \
+             call, 8.0 ms in the present; of these, 1.2 ms waiting for pipelines and 2.5 ms for the card; 23 \
+             submissions, 4210 draws, 312 textures made, 7 ray tracing structures compacted"
+        );
+        assert!(LongFrame { us: 49_950, ..long }.text(33_300, 1_000_000).is_none());
+        assert!(LongFrame { us: 49_951, ..long }.text(33_300, 1_000_000).is_some());
+        let unseen = LongFrame { frame: larp_core::flight::FlightFrame { first_submit_begin: 0, ..frame }, ..long };
+        assert!(unseen.text(33_300, 1_000_000).unwrap().contains("? ms before its first submission, ? ms from there"));
+    }
 }
 
 impl Meter {
@@ -21886,6 +21953,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            longest: None,
             caption: None,
             plots: Plots::new(),
         }
@@ -21897,7 +21965,7 @@ impl Meter {
     /// not say. The title moves its world by the time its frame before took,
     /// so what shows as uneven motion is the change from
     /// one time to the next.
-    fn intervals_line(mut times: Vec<u32>) {
+    fn intervals_line(mut times: Vec<u32>, longest: Option<LongFrame>) {
         if times.len() >= 2 {
             let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
             times.sort_unstable();
@@ -21918,6 +21986,10 @@ impl Meter {
                 at(&steps, 0.95),
                 at(&steps, 1.0),
             );
+            let median = times[times.len() / 2];
+            if let Some(text) = longest.and_then(|l| l.text(median, larp_core::flight::qpc_freq())) {
+                tracing::info!("{text}");
+            }
         }
     }
 
@@ -21961,12 +22033,18 @@ impl Meter {
         } else {
             0
         };
-        larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
+        let flight = larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
         {
             static PREV_SUB_GPU_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let wait_now = TOTAL_SUBMISSION_GPU_WAIT_US.load(Ordering::Relaxed);
             let wait_delta = wait_now.saturating_sub(PREV_SUB_GPU_WAIT_US.swap(wait_now, Ordering::Relaxed));
+            static PREV_TEXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let made = crate::texevents::made_counts()[0];
+            let textures = made.saturating_sub(PREV_TEXTURES.swap(made, Ordering::Relaxed));
+            if interval_us > self.longest.map_or(0, |l| l.us) {
+                self.longest = Some(LongFrame { frame: flight, us: interval_us, card_wait_us: wait_delta, textures });
+            }
             let idle_now = TOTAL_CARD_IDLE_US.load(Ordering::Relaxed);
             let idle_delta = idle_now.saturating_sub(PREV_CARD_IDLE_US.swap(idle_now, Ordering::Relaxed));
             if interval_us > 0 && crate::pipeline::making() == 0 {
@@ -22116,6 +22194,7 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             let intervals = std::mem::take(&mut self.intervals);
+            let longest = self.longest.take();
             let driving_json = driving_snapshot();
             *LAST_DRIVING_JSON.lock().unwrap_or_else(|e| e.into_inner()) = Some(driving_json.clone());
             let small_taken = [0usize, 1].map(|i| crate::shadow::SMALL[1 + i].swap(0, Ordering::Relaxed) as f64 / line_frames);
@@ -22127,6 +22206,7 @@ impl Meter {
             let report = MeterReport {
                 driving_json,
                 intervals,
+                longest,
                 line_frames,
                 frames,
                 fps,
@@ -27363,6 +27443,7 @@ impl Drop for ReportThread {
 struct MeterReport {
     driving_json: String,
     intervals: Vec<u32>,
+    longest: Option<LongFrame>,
     line_frames: f64,
     frames: f64,
     fps: f64,
@@ -27405,7 +27486,7 @@ impl MeterReport {
         lost_reports_line(lost);
         let line_frames = self.line_frames;
         let frames = self.frames;
-        Meter::intervals_line(self.intervals);
+        Meter::intervals_line(self.intervals, self.longest);
         #[cfg(feature = "diagnostics")]
         crate::descriptor::makings_line();
         #[cfg(feature = "diagnostics")]

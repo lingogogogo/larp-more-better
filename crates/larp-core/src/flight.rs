@@ -193,6 +193,17 @@ impl FlightFrame {
         qpc_to_us(self.first_submit_begin - self.prev_present_end, freq)
     }
 
+    /// Where the frame's time went, in microseconds: before its first submission, from there to
+    /// the present call, and from that call until it returned. `None` for a part whose bounds
+    /// were not seen inside this frame.
+    pub fn parts_us(&self, freq: u64) -> [Option<u64>; 3] {
+        let inside = |t: u64| (t > self.prev_present_end && t <= self.present_end).then_some(t);
+        let part = |from: Option<u64>, to: Option<u64>| Some(qpc_to_us(to?.checked_sub(from?)?, freq));
+        let start = (self.prev_present_end != 0).then_some(self.prev_present_end);
+        let (first, call) = (inside(self.first_submit_begin), inside(self.present_call));
+        [part(start, first), part(first, call), part(call, Some(self.present_end))]
+    }
+
     /// Evaluates whether this frame trips the frame-gap or pre-submit trigger.
     #[inline]
     pub fn trigger_reason(&self, freq: u64) -> TriggerReason {
@@ -798,8 +809,10 @@ pub fn add_bink_us(us: u64) {
 
 /// Finalizes the frame at `present_end`, updates lightweight hitch counters,
 /// pushes into the lock-free 64-frame ring buffer, and triggers an async dump
-/// when `LARP_FLIGHT_RECORDER` is enabled and either threshold trips.
-pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: u32, fg_state: u32) {
+/// when `LARP_FLIGHT_RECORDER` is enabled and either threshold trips. Returns the frame.
+pub fn on_present_end(
+    now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: u32, fg_state: u32,
+) -> FlightFrame {
     let freq = qpc_freq();
     let present_id = ACTIVE.present_id.fetch_add(1, Ordering::Relaxed) + 1;
     let prev_present_end = ACTIVE.prev_present_end.swap(now, Ordering::AcqRel);
@@ -860,6 +873,7 @@ pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: 
         RING.push(&frame);
         maybe_dispatch_dump(&RING, &frame, freq);
     }
+    frame
 }
 
 /// Lightweight always-on hitch counters for driving telemetry:
@@ -1003,6 +1017,28 @@ mod tests {
         let text = format_dump(&batch);
         assert!(text.contains("reason=pre_submit_gap>20.0ms"));
         assert!(text.contains("42,29.20,24.50"));
+    }
+
+    #[test]
+    fn a_frame_is_split_at_its_first_submission_and_its_present_call() {
+        let base = ticks(1000.0);
+        let f = FlightFrame {
+            prev_present_end: base,
+            first_submit_begin: base + ticks(41.0),
+            present_call: base + ticks(60.0),
+            present_end: base + ticks(68.0),
+            ..FlightFrame::default()
+        };
+        assert_eq!(f.parts_us(FREQ_10MHZ), [Some(41_000), Some(19_000), Some(8_000)]);
+        // Not noted, or noted for the frame before: not guessed.
+        let unseen = FlightFrame { first_submit_begin: 0, ..f };
+        assert_eq!(unseen.parts_us(FREQ_10MHZ), [None, None, Some(8_000)]);
+        let stale = FlightFrame { present_call: base - 1, ..f };
+        assert_eq!(stale.parts_us(FREQ_10MHZ), [Some(41_000), None, None]);
+        // A submission begun after the present call belongs to no part before it.
+        let after = FlightFrame { first_submit_begin: base + ticks(61.0), ..f };
+        assert_eq!(after.parts_us(FREQ_10MHZ), [Some(61_000), None, Some(8_000)]);
+        assert_eq!(FlightFrame::default().parts_us(FREQ_10MHZ), [None; 3]);
     }
 
     #[test]
