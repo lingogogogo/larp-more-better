@@ -904,14 +904,22 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         "Brightens or darkens the finished picture.",
         "Zero keeps the original brightness."
     ),
-    game_row!(
-        ColorFilter,
-        DisplayHdr,
-        Slider,
-        "Colour Filter",
-        "Reduces the yellow cast in the picture.",
-        "0% leaves it unchanged; 100% is the strongest."
-    ),
+    SettingSpec {
+        id: SettingId::ColorFilter,
+        label: "Colour Filter",
+        home: Tab::DisplayHdr,
+        advanced: false,
+        when: When::Now,
+        control: Control::Slider,
+        options: &game_choices::<{ game_def(SettingId::ColorFilter).choices.len() + 1 }>(
+            SettingId::ColorFilter,
+        ),
+        default: 0,
+        blurb: [
+            "Reduces the yellow cast in the picture.",
+            "0% leaves it unchanged; 100% is the strongest.",
+        ],
+    },
     SettingSpec {
         id: SettingId::HdrPeak,
         label: "HDR Peak Brightness",
