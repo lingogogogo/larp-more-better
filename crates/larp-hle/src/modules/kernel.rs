@@ -191,9 +191,20 @@ fn host_override(module: *mut c_void, name: *const u8) -> Option<*mut c_void> {
     } else {
         narrow(name)
     };
-    let mut path = [0u16; 260];
-    let len = host::get_module_file_name_w(module, path.as_mut_ptr(), path.len() as u32) as usize;
-    let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
+    const MAX_MODULE_PATH: usize = 32_768;
+    let mut path = vec![0u16; 260];
+    let len = loop {
+        let got = host::get_module_file_name_w(module, path.as_mut_ptr(), path.len() as u32) as usize;
+        if got == 0 {
+            return None;
+        }
+        if got < path.len() || path.len() >= MAX_MODULE_PATH {
+            break got.min(path.len());
+        }
+        let next = (path.len() * 2).min(MAX_MODULE_PATH);
+        path.resize(next, 0);
+    };
+    let path = String::from_utf16_lossy(&path[..len]);
     let file = path.rsplit('\\').next()?;
     crate::registry::lookup(file, &symbol).map(|address| address as *mut c_void)
 }
@@ -212,6 +223,11 @@ pub extern "system" fn FreeLibrary(module: *mut c_void) -> i32 {
 /// Title images hear of thread starts and ends from us, not from the
 /// Windows loader (`larp_loader::disable_thread_calls`).
 pub extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
+    if registry().iter().any(|m| handle(m) == module)
+        || runtime::image_path(module as usize).is_some()
+    {
+        return 1;
+    }
     host::disable_thread_library_calls(module)
 }
 
@@ -646,5 +662,18 @@ mod host {
             .map(|&f| larp_loader::locate(f as usize))
             .collect();
         names.join(" < ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disable_thread_library_calls_accepts_hle_pseudo_handles() {
+        let m = registry().first().expect("at least one HLE module registered");
+        let h = handle(m);
+        assert_eq!(DisableThreadLibraryCalls(h), 1);
+        assert_eq!(FreeLibrary(h), 1);
     }
 }
