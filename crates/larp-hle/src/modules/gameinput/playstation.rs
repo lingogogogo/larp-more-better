@@ -1267,8 +1267,11 @@ mod host {
         should_send_audio_path, sync_active_hooks, touchpad, triggers, with_audio_path,
     };
 
-    /// How often to look for newly connected pads.
+    /// How often to look for newly connected pads after a device came or
+    /// went, or while a listed pad does not answer yet.
     const SCAN: Duration = Duration::from_secs(2);
+    /// The same with no device reported ([`super::super::arrivals`]).
+    const SCAN_CALM: Duration = Duration::from_secs(10);
 
     /// A pad in full-report mode sends reports all the time (hundreds a
     /// second); this long without one and we ask it whether it is still
@@ -1321,9 +1324,10 @@ mod host {
     pub(in super::super) fn pads() -> Vec<(u64, PadState)> {
         static STARTED: LazyLock<()> = LazyLock::new(|| {
             std::thread::spawn(|| {
+                let mut looks = super::super::arrivals::Looks::new(SCAN, SCAN_CALM);
                 while !RELEASING.load(Ordering::Acquire) {
-                    scan();
-                    std::thread::sleep(SCAN);
+                    let waiting = scan();
+                    looks.wait(waiting);
                 }
             });
         });
@@ -1403,6 +1407,7 @@ mod host {
             RELEASED.notify_all();
             any
         };
+        super::super::arrivals::changed();
         if !any_open {
             sync_active_hooks();
             if !enabled() {
@@ -1602,11 +1607,14 @@ mod host {
         }
     }
 
-    /// Opens the pads not open yet, each with a reader thread.
-    fn scan() {
+    /// Opens the pads not open yet, each with a reader thread. `true` when a
+    /// listed one could not be opened or did not answer: a paired pad that is
+    /// asleep wakes without Windows reporting a new device.
+    fn scan() -> bool {
         if RELEASING.load(Ordering::Acquire) {
-            return;
+            return false;
         }
+        let mut waiting = false;
         let paths = hid_paths();
         {
             let pads = lock();
@@ -1621,7 +1629,7 @@ mod host {
         }
         for path in paths {
             if RELEASING.load(Ordering::Acquire) {
-                return;
+                return false;
             }
             // Cheap filter before opening anything: Sony's vendor id is in
             // the path, as `vid_054c` (USB) or `vid&0002054c` (Bluetooth).
@@ -1639,6 +1647,7 @@ mod host {
                 continue;
             }
             let Some((handle, mut reports, pad, dongle)) = open(&path) else {
+                waiting = true;
                 continue;
             };
             // The Bluetooth HID service in the path; reports longer than USB's
@@ -1654,6 +1663,7 @@ mod host {
             // Bluetooth, and the DualShock 4 adapter without a pad: it does
             // not answer.
             if !full_reports(handle, pad, &mut reports.feature) {
+                waiting = true;
                 tracing::debug!(path = %lower, pad = name, "PlayStation pad listed but not answering");
                 // SAFETY: just opened, nothing else has it.
                 unsafe { CloseHandle(handle) };
@@ -1727,6 +1737,7 @@ mod host {
         if CONNECTED_NOW.swap(any_open, Ordering::AcqRel) != any_open {
             sync_active_hooks();
         }
+        waiting
     }
 
     /// What a reader needs to know about its pad.
