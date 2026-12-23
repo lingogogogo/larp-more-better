@@ -140,6 +140,9 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **1440p Monitor Shows a White Picture When Pressing `Alt+Enter` on `series-x.cmd`:**
   - Known quirk when stretching a `3840x2160` Series X swapchain via `Alt+Enter` on certain `2560x1440` displays (opening the pause menu temporarily restores it).
   - **Workaround:** Play in the normal window (Windows DWM scales it cleanly without white-out), use a third-party borderless window utility (e.g. Borderless Gaming), or run `series-s.cmd`.
+- **G-SYNC / VRR Stays Off, or the Refresh Rate Sits at Its Maximum, With Windows Display Scaling Above 100%:**
+  - `larp.exe` tells Windows that it draws in the screen's own pixels, so a borderless window is not stretched by the desktop. `logs\play.log.err` says so in a line with `display scaling:`.
+  - On v0.8.1 and older: right-click `bin\larp.exe` (and `bin\larp-znver5.exe`) → Properties → Compatibility → Change high DPI settings → tick **Override high DPI scaling behavior** and pick **Application**.
 - **Missing Voices / Audio During Phone Calls:**
   - **Fixed in current releases** — ported full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `larp-formats`). Replace `Larp\bin\larp.exe` with the latest release.
   - *(Note: if the caller icon or subtitles shimmer/flicker while FSR Frame Generation is enabled, try toggling **Frame Generation: Off** in `F10`.)*
