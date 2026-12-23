@@ -1694,17 +1694,18 @@ fn optional_tag_extent(present: bool, extent: abi::Extent) -> abi::Extent {
 }
 
 #[inline]
-fn clear_null_tags(letterboxed: bool) -> ([abi::ResourceTag; 5], u32) {
+fn clear_null_tags(letterboxed: bool) -> ([abi::ResourceTag; 6], u32) {
     let zero = abi::Extent::sized([0, 0]);
     let tags = [
         abi::BUFFER_DEPTH,
         abi::BUFFER_MOTION_VECTORS,
         abi::BUFFER_HUDLESS_COLOR,
         abi::BUFFER_UI_COLOR_AND_ALPHA,
+        abi::BUFFER_BIDIRECTIONAL_DISTORTION,
         abi::BUFFER_BACKBUFFER,
     ]
     .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::ONLY_VALID_NOW, zero));
-    (tags, if letterboxed { 5 } else { 4 })
+    (tags, if letterboxed { 6 } else { 5 })
 }
 
 const fn decide_before_present(
@@ -1860,6 +1861,9 @@ fn maybe_emit_fg_state(asked: u32, is_on: bool, untagged_streak: u32, no_reflex_
         watchdog_rearms: WATCHDOG_REARMS.load(Relaxed),
     };
     tracing::info!("{}", abi::format_fg_state_line(&snap));
+    if let Some(warp) = crate::framewarp::telemetry() {
+        tracing::info!("{warp}");
+    }
 }
 
 /// State carried from [`tag_on_list`] (while the pre-present command list is
@@ -1895,6 +1899,7 @@ pub(crate) fn tag_on_list(
     swap_chain: &IDXGISwapChain3,
     copy: &crate::host::HostList,
     adjust: Option<&crate::host::Host>,
+    warped: Option<crate::framewarp::late::Warped>,
 ) -> Option<PreparedPresent> {
     if !live() {
         return None;
@@ -2024,6 +2029,7 @@ pub(crate) fn tag_on_list(
         let mut ui_resource = ui_capture
             .as_ref()
             .map(|(ui_tex, ui_state, _)| abi::Resource::from_d3d12_texture(ui_tex, *ui_state));
+        let mut distortion = warped.as_ref().map(|w| abi::Resource::from_d3d12_texture(&w.field, INPUT_STATE));
         let hudless_extent = optional_tag_extent(hudless_resource.is_some(), picture);
         let ui_extent = optional_tag_extent(ui_resource.is_some(), picture);
         let mut tags = [
@@ -2041,9 +2047,15 @@ pub(crate) fn tag_on_list(
                 abi::ONLY_VALID_NOW,
                 ui_extent,
             ),
+            abi::ResourceTag::new(
+                distortion.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                abi::BUFFER_BIDIRECTIONAL_DISTORTION,
+                abi::ONLY_VALID_NOW,
+                abi::Extent::sized(warped.as_ref().map_or([0, 0], |w| w.field_size)),
+            ),
             abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::ONLY_VALID_NOW, picture),
         ];
-        let tag_count = if letterboxed { 5u32 } else { 4u32 };
+        let tag_count = if letterboxed { 6u32 } else { 5u32 };
         // SAFETY: `tags` reference stack resources alive for the call; `list` is
         // an open, recording `DIRECT` command list executed before `Present`.
         let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_mut_ptr(), tag_count, list.as_raw()) };
@@ -2103,7 +2115,7 @@ pub(crate) fn tag_on_list(
         // Pin all tagged textures onto `copy` until its GPU fence completes so
         // Streamline's `ONLY_VALID_NOW` copy commands finish before any pool slot
         // reuse or COM release.
-        copy.hold(Box::new((inputs.map(|f| f.keep), hudless, ui_tex)));
+        copy.hold(Box::new((inputs.map(|f| f.keep), hudless, ui_tex, warped.map(|w| w.field))));
     }
     Some(PreparedPresent {
         asked,
@@ -3859,7 +3871,7 @@ mod menu_pause_tests {
         assert_eq!(optional_tag_extent(false, pic), abi::Extent::sized([0, 0]));
 
         let (tags_full, count_full) = clear_null_tags(false);
-        assert_eq!(count_full, 4, "non-letterboxed clear omits BUFFER_BACKBUFFER");
+        assert_eq!(count_full, 5, "non-letterboxed clear omits BUFFER_BACKBUFFER");
         for tag in &tags_full[..count_full as usize] {
             assert!(tag.resource.is_null());
             assert_ne!(tag.kind, abi::BUFFER_BACKBUFFER);
@@ -3867,9 +3879,9 @@ mod menu_pause_tests {
         }
 
         let (tags_lb, count_lb) = clear_null_tags(true);
-        assert_eq!(count_lb, 5, "letterboxed clear includes BUFFER_BACKBUFFER");
-        assert_eq!(tags_lb[4].kind, abi::BUFFER_BACKBUFFER);
-        assert_eq!(tags_lb[4].extent, abi::Extent::sized([0, 0]));
+        assert_eq!(count_lb, 6, "letterboxed clear includes BUFFER_BACKBUFFER");
+        assert_eq!(tags_lb[5].kind, abi::BUFFER_BACKBUFFER);
+        assert_eq!(tags_lb[5].extent, abi::Extent::sized([0, 0]));
     }
 
     #[test]
