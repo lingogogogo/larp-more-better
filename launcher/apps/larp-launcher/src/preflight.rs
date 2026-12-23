@@ -408,6 +408,8 @@ pub fn run_health_checks(
         }
     }
 
+    checks.extend(lmb_files_check(root));
+
     // 3. Windows pagefile / commit limit check (< 24 GB)
     if let Some(commit_mib) = hw.pagefile_mib {
         checks.push(pagefile_check(
@@ -523,6 +525,46 @@ pub fn run_health_checks(
     Ok(HealthReport {
         checks,
         system_log: log,
+    })
+}
+
+const D3D12_CORE: &str = "bin/D3D12/D3D12Core.dll";
+
+/// Files every release has beside `larp.exe` that are gone here: an unfinished
+/// unpack, or an antivirus that took them. Empty where there is no
+/// `larp.exe`, which the launch says by itself.
+fn missing_lmb_files(root: &Path) -> Vec<&'static str> {
+    if !root.join("bin/larp.exe").is_file() {
+        return Vec::new();
+    }
+    [D3D12_CORE, "bin/SDL3.dll"]
+        .into_iter()
+        .filter(|file| matches!(root.join(file).try_exists(), Ok(false)))
+        .collect()
+}
+
+fn lmb_files_check(root: &Path) -> Option<HealthCheck> {
+    let missing = missing_lmb_files(root);
+    if missing.is_empty() {
+        return None;
+    }
+    let names = missing.join(", ").replace('/', "\\");
+    let no_core = missing.contains(&D3D12_CORE);
+    Some(HealthCheck {
+        id: "lmb.files".into(),
+        title: format!("LMB is missing {names}"),
+        severity: if no_core {
+            HealthSeverity::Critical
+        } else {
+            HealthSeverity::Warning
+        },
+        detail: if no_core {
+            "The game may close at start without LMB's DirectX files. Unpack the whole LMB zip again over this folder and check that your antivirus did not remove them."
+        } else {
+            "Some controllers do not work without it. Unpack the whole LMB zip again over this folder and check that your antivirus did not remove it."
+        }
+        .into(),
+        action: Some("Unpack the LMB zip again".into()),
     })
 }
 
@@ -693,6 +735,12 @@ pub fn decode_crash_on(exit_code: i32, root: &Path, vendor: &str) -> CrashDiagno
                 CrashAction::RestoreLastSettings,
                 CrashAction::CreateBugReport,
             ],
+        ),
+        // The game throws this when Direct3D 12 refuses it (#677).
+        0xE06D7363 if missing_lmb_files(root).contains(&D3D12_CORE) => (
+            "LMB files are missing".to_string(),
+            "LMB's DirectX file bin\\D3D12\\D3D12Core.dll is not there, so the game could not start. Unpack the whole LMB zip again over this folder and check that your antivirus did not remove it.".to_string(),
+            vec![CrashAction::CreateBugReport],
         ),
         _ => (
             format!("Game exited unexpectedly ({code_hex})"),
@@ -1099,6 +1147,40 @@ mod tests {
                 .iter()
                 .any(|c| c.id == "windows.developer_mode")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_lmb_files_are_named_before_and_after_a_crash() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path();
+        let check = || -> Result<Option<HealthCheck>> {
+            let hw = discover::Hardware::default();
+            let report = run_health_checks(root, &LmbConfig::default(), &hw, None, None)?;
+            Ok(report.checks.into_iter().find(|c| c.id == "lmb.files"))
+        };
+        let crash = || decode_crash(0xE06D7363_u32 as i32, root).title;
+        // No install here at all: nothing to say.
+        assert_eq!(check()?, None);
+
+        fs::create_dir_all(root.join("bin/D3D12"))?;
+        fs::write(root.join("bin/larp.exe"), b"")?;
+        let both = check()?.context("both missing")?;
+        assert_eq!(both.severity, HealthSeverity::Critical);
+        assert_eq!(
+            both.title,
+            "LMB is missing bin\\D3D12\\D3D12Core.dll, bin\\SDL3.dll"
+        );
+        assert_eq!(crash(), "LMB files are missing");
+
+        fs::write(root.join("bin/D3D12/D3D12Core.dll"), b"")?;
+        let pads = check()?.context("SDL3 missing")?;
+        assert_eq!(pads.severity, HealthSeverity::Warning);
+        assert_eq!(pads.title, "LMB is missing bin\\SDL3.dll");
+        assert_eq!(crash(), "Game exited unexpectedly (0xE06D7363)");
+
+        fs::write(root.join("bin/SDL3.dll"), b"")?;
+        assert_eq!(check()?, None);
         Ok(())
     }
 
