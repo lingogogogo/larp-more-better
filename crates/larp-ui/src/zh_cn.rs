@@ -81,6 +81,21 @@ impl Scratch {
     }
 
     fn expand(&mut self, s: &str) -> fmt::Result {
+        if let Some(rest) = s.strip_prefix("Achievement Unlocked · ").and_then(|r| r.strip_suffix('G')) {
+            return write!(self, "成就已解锁 · {rest}G");
+        }
+        if let Some(rest) = s.strip_prefix("Secret Achievement Unlocked · ").and_then(|r| r.strip_suffix('G')) {
+            return write!(self, "秘密成就已解锁 · {rest}G");
+        }
+        if s == "All Achievements Unlocked · Mythic" {
+            return write!(self, "全部成就已解锁 · 神话级");
+        }
+        if let Some(rest) = s.strip_prefix("Test Preview · ") {
+            return write!(self, "测试预览 · {}", caption(rest));
+        }
+        if let Some(rest) = s.strip_prefix("Progress · ") {
+            return write!(self, "进度 · {rest}");
+        }
         if let Some(n) = s.strip_suffix(" settings need a game restart to apply") {
             return write!(self, "有 {n} 项设置需重启游戏才能生效");
         }
@@ -227,6 +242,13 @@ mod tests {
     #[test]
     fn chinese_variable_parts_preserve_metrics_and_names() {
         for (source, expected) in [
+            ("Achievement Unlocked · 50G", "成就已解锁 · 50G"),
+            ("Secret Achievement Unlocked · 15G", "秘密成就已解锁 · 15G"),
+            ("All Achievements Unlocked · Mythic", "全部成就已解锁 · 神话级"),
+            ("Progress · 5 / 10 (50%)", "进度 · 5 / 10 (50%)"),
+            ("12 / 54 Unlocked", "已解锁 12 / 54"),
+            ("Pest Control", "害虫清除"),
+            ("Reach 100% completion.", "达成 100% 完成度。"),
             ("Keep playing or ", "可继续游戏，也可选择 "),
             (
                 "2 settings need a game restart to apply",

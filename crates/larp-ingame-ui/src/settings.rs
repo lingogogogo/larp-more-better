@@ -285,7 +285,7 @@ pub enum SettingId {
     CableAa,
 }
 
-pub const SETTING_COUNT: usize = 204;
+pub const SETTING_COUNT: usize = 205;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [

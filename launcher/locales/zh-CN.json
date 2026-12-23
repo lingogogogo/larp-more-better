@@ -1435,6 +1435,7 @@
     "ReShade Preset": "ReShade 预设",
     "DLL Proxy": "DLL 代理",
     "LMB Native": "LMB 原生",
-    "Close GTA VI before applying the update": "应用更新前请先关闭 GTA VI"
+    "Close GTA VI before applying the update": "应用更新前请先关闭 GTA VI",
+    "Cable anti-aliasing": "线缆抗锯齿"
   }
 }
