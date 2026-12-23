@@ -225,7 +225,7 @@ registry! {
         RtUltra, "graphics", "rt_ultra", "Ray tracing quality", Restart, Quality, choices!("off", "auto", "crisp", "max", "raw", "rr"), "off", Engine("LARP_RT_ULTRA");
         MotionBlur, "graphics", "motion_blur", "Motion blur", FrameReset, UserPersonal, Kind::Bool, "on", block(0x56C, BlockKind::Bool);
         DepthOfField, "graphics", "depth_of_field", "Depth of field", Live, UserPersonal, Kind::Bool, "on", Engine("LARP_DOF");
-        ColorFilter, "graphics", "color_filter", "Colour filter", Live, UserPersonal, choices!("0%", "25%", "50%", "75%", "100%"), "0%", Engine("LARP_COLOR_FILTER");
+        ColorFilter, "graphics", "color_filter", "Colour filter", Live, UserPersonal, choices!("0%", "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%"), "0%", Engine("LARP_COLOR_FILTER");
         Vignette, "graphics", "vignette", "Screen vignette", Live, UserPersonal, Kind::Bool, "on", Engine("LARP_VIGNETTE");
         AimVignette, "graphics", "aim_vignette", "Aim vignette", Restart, UserPersonal, Kind::Bool, "on", Engine("LARP_AIM_VIGNETTE");
         Heatwave, "graphics", "heatwave", "Heatwave", Restart, Quality, Kind::Bool, "on", Engine("LARP_SKIP_PIPELINES");

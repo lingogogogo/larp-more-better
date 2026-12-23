@@ -917,7 +917,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         default: 0,
         blurb: [
             "Reduces the yellow cast in the picture.",
-            "0% leaves it unchanged; 100% is the strongest.",
+            "0% leaves it unchanged; 200% is the strongest.",
         ],
     },
     SettingSpec {

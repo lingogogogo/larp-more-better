@@ -132,8 +132,9 @@ float4 texel(Corner c) : SV_Target {
     if (yellow_cut > 0.0) {
         bool hdr = (flags & 1u) != 0u;
         float3 rgb = hdr ? pq_to_linear(col.rgb) : srgb_to_linear(col.rgb);
-        // Only the excess red and green share over blue is the cast. The blue
-        // lift stops at 30% of its own light, so saturated yellows stay yellow.
+        // Only the excess red and green share over blue is the cast. Per 100%
+        // the lift stops at 30% of blue's own light (60% at 200%), so saturated
+        // yellows stay yellow and the curve stays linear up to 200%.
         float lift = yellow_cut * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
         if (lift > 0.0) {
             // Take the added luminance (BT.2020 or BT.709 blue) back out.
@@ -173,12 +174,12 @@ pub(crate) fn exposure_active() -> bool {
 }
 
 /// How much of the picture's yellow cast is taken out (`LARP_COLOR_FILTER`,
-/// 0 to 100 percent, 0 = off).
+/// 0 to 200 percent, 0 = off).
 static COLOR_FILTER: AtomicU32 = AtomicU32::new(0);
 
-/// Sets the live yellow cast reduction in percent (clamped to `0..=100`, 0 = off).
+/// Sets the live yellow cast reduction in percent (clamped to `0..=200`, 0 = off).
 pub fn ask_color_filter(percent: f64) {
-    let clamped = if percent.is_finite() { percent.clamp(0.0, 100.0).round() as u32 } else { 0 };
+    let clamped = if percent.is_finite() { percent.clamp(0.0, 200.0).round() as u32 } else { 0 };
     COLOR_FILTER.store(clamped, Ordering::Relaxed);
 }
 
@@ -762,7 +763,7 @@ mod tests {
     #[test]
     fn the_colour_filter_is_off_by_default_and_clamped() {
         assert_eq!(color_filter_percent(), 0);
-        for (asked, got) in [(50.0, 50), (100.0, 100), (250.0, 100), (-5.0, 0), (f64::NAN, 0)] {
+        for (asked, got) in [(50.0, 50), (100.0, 100), (150.0, 150), (200.0, 200), (250.0, 200), (-5.0, 0), (f64::NAN, 0)] {
             ask_color_filter(asked);
             assert_eq!(color_filter_percent(), got, "{asked}");
             assert_eq!(adjusts_scene(), got != 0, "{asked}");

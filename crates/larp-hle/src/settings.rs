@@ -817,7 +817,7 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
         },
         Target::ColorFilter => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
-            t => t.strip_suffix('%').unwrap_or(t).trim().parse::<f64>().ok().filter(|v| (0.0..=100.0).contains(v)),
+            t => t.strip_suffix('%').unwrap_or(t).trim().parse::<f64>().ok().filter(|v| (0.0..=200.0).contains(v)),
         },
         Target::TextureBias => match text.trim() {
             t if ["auto", "nvidia", "nyquist", "soft"].iter().any(|curve| t.eq_ignore_ascii_case(curve)) => Some(-1.0),

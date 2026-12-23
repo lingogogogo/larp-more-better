@@ -155,9 +155,9 @@ fn the_colour_filter_lifts_blue_and_keeps_luminance_grey_and_pure_yellow() -> wi
         for kept in [[0.5, 0.5, 0.5, 1.0], [1.0, 1.0, 0.0, 1.0], [0.2, 0.4, 0.6, 1.0]] {
             assert_eq!(bench.pixel(kept, false, with(1.0))?, kept, "HDR {hdr}");
         }
-        for strength in [0.25f32, 0.5, 0.75, 1.0] {
+        for strength in [0.25f32, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
             let got = bench.pixel(warm, false, with(strength))?;
-            // 30% of the blue light: the cap, below the excess of 0.4.
+            // 30% of the blue light per 100%: the cap, below the excess of 0.4.
             let lift = 0.12 * f64::from(strength);
             let loss = lift * if hdr { 0.0593 } else { 0.0722 };
             for (channel, linear) in [0.9 - loss, 0.8 - loss, 0.4 + lift - loss].into_iter().enumerate() {

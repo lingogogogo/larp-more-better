@@ -46,7 +46,7 @@ pub enum Target {
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// Live reduction of the picture's yellow cast (`larp_gpu::planes`), in
-    /// percent: 0 to 100.
+    /// percent: 0 to 200.
     ColorFilter,
     HudPlacement,
     HudScale,
@@ -476,9 +476,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "color_filter",
         page: Page::Picture,
         label: "Colour filter",
-        about: "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.",
+        about: "Reduces the yellow cast in the picture. 0% leaves it unchanged; 200% gives the strongest correction.",
         target: Target::ColorFilter,
-        choices: &[c("0%", 0.0), c("25%", 25.0), c("50%", 50.0), c("75%", 75.0), c("100%", 100.0)],
+        choices: &[c("0%", 0.0), c("25%", 25.0), c("50%", 50.0), c("75%", 75.0), c("100%", 100.0), c("125%", 125.0), c("150%", 150.0), c("175%", 175.0), c("200%", 200.0)],
         when: When::Now,
         env: Some("LARP_COLOR_FILTER"),
     },

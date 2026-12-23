@@ -1043,7 +1043,7 @@ pub fn caption(source: &str) -> &str {
         "zh-TW" => "繁體中文",
         "Colour Filter" => "色彩滤镜",
         "Reduces the yellow cast in the picture." => "降低画面的黄色偏色。",
-        "0% leaves it unchanged; 100% is the strongest." => "0% 不改变画面，100% 效果最强。",
+        "0% leaves it unchanged; 200% is the strongest." => "0% 不改变画面，200% 效果最强。",
         "Cable Anti-Aliasing" => "线缆抗锯齿",
         "Removes checkerboard stippling on overhead wires." => "消除架空电线上的棋盘格噪点。",
         "A Long Road" => "漫漫征途",
