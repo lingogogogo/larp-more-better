@@ -838,20 +838,45 @@ pub(crate) fn near_heaps(va: u64) -> String {
     let mut text = String::new();
     for &(start, bytes, step, sampler) in ranges.iter() {
         let kind = if sampler { "sampler" } else { "view" };
-        let place = if va < start {
-            format!("{:#x} below", start - va)
-        } else if va < start + bytes {
-            format!("inside, slot {}", (va - start) / step)
-        } else {
-            format!("{:#x} past its end (slot {})", va - start - bytes, (va - start) / step)
-        };
+        let place = heap_place(va, start, bytes, step);
         text.push_str(&format!("; {kind} heap {start:#x}+{bytes:#x}: {place}"));
     }
     text
 }
 
+/// Where `va` lies against a heap at `start`. A slot past the end is named only
+/// within one more length of the heap: any address above can be divided by the
+/// slot size, and the number read as an index a shader used (#433, #658).
+fn heap_place(va: u64, start: u64, bytes: u64, step: u64) -> String {
+    if va < start {
+        return format!("{:#x} below", start - va);
+    }
+    let at = va - start;
+    if at < bytes {
+        format!("inside, slot {}", at / step)
+    } else if at - bytes < bytes {
+        format!("{:#x} past its end (slot {})", at - bytes, at / step)
+    } else {
+        format!("{:#x} past its end, too far to be one of its slots", at - bytes)
+    }
+}
+
 #[cfg(test)]
 mod near_heaps_tests {
+    #[test]
+    fn only_an_address_near_a_heap_is_called_a_slot_of_it() {
+        let place = |va| super::heap_place(va, 0x1_0015_0000, 0x400_0000, 32);
+        assert_eq!(place(0x1_0014_0000), "0x10000 below");
+        assert_eq!(place(0x1_0015_0040), "inside, slot 2");
+        assert_eq!(place(0x1_0415_0000), "0x0 past its end (slot 2097152)");
+        assert_eq!(place(0x1_0815_0000 - 32), "0x3ffffe0 past its end (slot 4194303)");
+        assert_eq!(place(0x1_0815_0000), "0x4000000 past its end, too far to be one of its slots");
+        // The faults of #658 and #433: 12 GB past, once printed as slots 393967744 and 441220224.
+        for va in [0x3_EF84_1000, 0x4_49BF_D000] {
+            assert!(place(va).ends_with("too far to be one of its slots"), "{}", place(va));
+        }
+    }
+
     #[test]
     fn near_heaps_never_waits_for_the_ranges() {
         let held = super::GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner());
