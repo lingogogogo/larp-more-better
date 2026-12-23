@@ -6005,17 +6005,82 @@ impl<'a> Lower<'a> {
             // Code reading other lanes needs the console's wave size and
             // lane order; so do lane masks read as numbers, and LDS shared
             // within one wave, where the console compiler leaves out barriers.
-            console_lanes = insts().any(|i| {
-                let n = i.name();
-                implicit_derivatives(n)
-                    || n.starts_with("ds_swizzle")
-                    || n.contains("permute")
-                    || n.starts_with("v_permlane")
-                    || n.starts_with("v_mbcnt")
-                    || matches!(n, "v_readlane_b32" | "v_writelane_b32")
-                    || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
-                    || reads_mask_as_data(x.st, i)
-            }) || lane_constant_masks(x.st)
+            let mut firstlane_crosses = false;
+            if x.native.wave64
+                && host_uses_wave32()
+                && cs.threads.iter().product::<u32>() > 32
+                && !LOCAL_WAVES.get()
+            {
+                let has_guarded_firstlane = p.blocks.iter().enumerate().any(|(b, blk)| {
+                    blk.insts.iter().enumerate().any(|(i, inst)| {
+                        inst.name() == "v_readfirstlane_b32"
+                            && !inst
+                                .writes
+                                .first()
+                                .is_some_and(|w| x.res.waterfall.reads.contains(&w.1))
+                            && x.st
+                                .guards
+                                .get(b)
+                                .and_then(|g| g.get(i))
+                                .copied()
+                                .flatten()
+                                .is_some()
+                            && matches!(
+                                &inst.fields,
+                                Fields::Valu(v) if matches!(v.src.first(), Some(&Operand::Vector { .. }))
+                            )
+                    })
+                });
+                if has_guarded_firstlane && let Some(all) = fixed.whole_blocks(x.st) {
+                    let tests = own_loop_tests(x.st).unwrap_or_default();
+                    let once: Vec<bool> = all
+                        .iter()
+                        .enumerate()
+                        .map(|(b, &a)| a && !tests.get(b).copied().unwrap_or(false))
+                        .collect();
+                    let uniform = lane_uniform(p, x.st, &once);
+                    firstlane_crosses = p.blocks.iter().enumerate().any(|(b, blk)| {
+                        once.get(b).copied().unwrap_or(false)
+                            && blk.insts.iter().enumerate().any(|(i, inst)| {
+                                inst.name() == "v_readfirstlane_b32"
+                                    && !inst
+                                        .writes
+                                        .first()
+                                        .is_some_and(|w| x.res.waterfall.reads.contains(&w.1))
+                                    && x.st
+                                        .guards
+                                        .get(b)
+                                        .and_then(|g| g.get(i))
+                                        .copied()
+                                        .flatten()
+                                        .is_some()
+                                    && matches!(
+                                        &inst.fields,
+                                        Fields::Valu(v) if matches!(
+                                            v.src.first(),
+                                            Some(&Operand::Vector { reg, .. })
+                                                if inst
+                                                    .read(Reg::V(reg))
+                                                    .is_some_and(|sv| !uniform.contains(&sv))
+                                        )
+                                    )
+                            })
+                    });
+                }
+            }
+            console_lanes = firstlane_crosses
+                || insts().any(|i| {
+                    let n = i.name();
+                    implicit_derivatives(n)
+                        || n.starts_with("ds_swizzle")
+                        || n.contains("permute")
+                        || n.starts_with("v_permlane")
+                        || n.starts_with("v_mbcnt")
+                        || matches!(n, "v_readlane_b32" | "v_writelane_b32")
+                        || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
+                        || reads_mask_as_data(x.st, i)
+                })
+                || lane_constant_masks(x.st)
                 // (a branch the wave takes together asks the wave; lane pairs maps
                 // every thread id through `FLAT_THREAD_ID` / `WAVE_LANE_INDEX`)
                 || !x.st.wide.is_empty()
@@ -6033,13 +6098,15 @@ impl<'a> Lower<'a> {
             // masks), nor when LDS may be shared within the console wave without barriers (a
             // group over 32 threads with LDS): those still need 64-lane waves.
             if wave == 64 && host_uses_wave32() && (console_lanes || one_wave && s.lds_dwords > 0) {
-                let crosses = insts().any(|i| {
-                    let n = i.name();
-                    n.starts_with("v_mbcnt")
-                        || matches!(n, "v_readlane_b32" | "v_writelane_b32")
-                        || n.starts_with("ds_permute")
-                        || reads_mask_as_data(x.st, i)
-                }) || lane_constant_masks(x.st)
+                let crosses = firstlane_crosses
+                    || insts().any(|i| {
+                        let n = i.name();
+                        n.starts_with("v_mbcnt")
+                            || matches!(n, "v_readlane_b32" | "v_writelane_b32")
+                            || n.starts_with("ds_permute")
+                            || reads_mask_as_data(x.st, i)
+                    })
+                    || lane_constant_masks(x.st)
                     || !x.st.wide.is_empty();
                 if !crosses && (s.lds_dwords == 0 || group <= 32) {
                     wave = 32;
@@ -9505,9 +9572,9 @@ impl<'a> Lower<'a> {
     }
 
     /// This thread's console lane (0..63): its relabelled thread index (`thread_id`), whose host
-    /// wave holds a 32-aligned run of console lanes. Without `exchange`: the host lane.
+    /// wave holds a 32-aligned run of console lanes. Without `exchange` or `halves`: the host lane.
     fn console_lane(&mut self) -> V {
-        if self.exchange.is_none() {
+        if self.exchange.is_none() && self.halves.is_none() {
             return self.lane_index();
         }
         if let Some(v) = self.clane {
@@ -23164,6 +23231,116 @@ pub(super) mod int_image_load_tests {
     #[test]
     fn a_permlane_only_wave64_program_keeps_64_lane_waves_on_a_host_of_64_lane_waves() {
         assert_eq!(permlane_only_wave_size(false), Some(64));
+    }
+
+    fn lowered_wave64_cs(body: &[u32], host_wave32: bool) -> super::Lowered {
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(1, 8, 0));
+        words.push(S_ENDPGM);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 8,
+            layout: vec![RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 4,
+                slot: 0,
+            }],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 0,
+            }],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 0,
+                threads: [64, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let was = super::TEST_HOST_WAVE32.replace(Some(host_wave32));
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower");
+        super::TEST_HOST_WAVE32.set(was);
+        lowered
+    }
+
+    #[test]
+    fn wave64_guarded_readfirstlane_enables_cross_half_exchange_on_wave32_host() {
+        // Guarded non-uniform v_readfirstlane_b32 over 64 threads:
+        //   v_cmp_ge_u32 vcc, v0, 37 (via s_mov_b32 s2, 37; v_cmp_le_u32 vcc, s2, v0)
+        //   s_and_saveexec_b64 s[16:17], vcc
+        //   v_readfirstlane_b32 s18, v0
+        //   s_mov_b64 exec, s[16:17]
+        //   v_mov_b32 v1, s18
+        let s_mov_s2_37 = (0xBE80_0000u32) | (2 << 16) | (0x03 << 8) | 0xFF;
+        let v_cmp_le_u32_s2_v0 = (0x7C00_0000u32) | (0xC3 << 17) | 2;
+        let s_and_saveexec_s16_vcc = (0xBE80_0000u32) | (16 << 16) | (0x24 << 8) | 0x6A;
+        let v_readfirstlane_s18_v0 = (0x7E00_0000u32) | (18 << 17) | (0x02 << 9) | (256 + 0);
+        let s_mov_b64_exec_s16 = (0xBE80_0000u32) | (0x7E << 16) | (0x04 << 8) | 16;
+        let body = [
+            s_mov_s2_37,
+            37,
+            v_cmp_le_u32_s2_v0,
+            s_and_saveexec_s16_vcc,
+            v_readfirstlane_s18_v0,
+            s_mov_b64_exec_s16,
+            vop1(0x001, 1, 18),
+        ];
+        let lowered = lowered_wave64_cs(&body, true);
+        let names = dxil_names(&lowered.dxil);
+        assert!(
+            names.iter().any(|n| n == "dx.op.barrier"),
+            "guarded wave64 v_readfirstlane_b32 on wave32 host must emit cross-half exchange barrier: {names:?}"
+        );
+    }
+
+    #[test]
+    fn wave64_dpp16_row_mask_uses_console_lane_in_halves_mode() {
+        // Use v2 (constant, never reading v0 thread ID) so console_lane() is the only caller
+        // that can request wave_base()/direct_flat() in halves mode:
+        //   v_mov_b32 v2, 1
+        //   v_mov_b32 v1, 2
+        //   v_mov_b32_dpp v1, v2 row_mirror(0x140) row_mask:0xC bank_mask:0xF
+        let dpp_word0 = vop1(0x001, 1, 0xFA);
+        let dpp_word1 = (0xFu32 << 28) | (0xCu32 << 24) | (0x140u32 << 8) | 2;
+        let body = [
+            vop1(0x001, 2, 0x81),
+            vop1(0x001, 1, 0x82),
+            dpp_word0,
+            dpp_word1,
+        ];
+        let lowered = lowered_wave64_cs(&body, true);
+        assert_eq!(lowered.wave_size, Some(32));
+        let names = dxil_names(&lowered.dxil);
+        assert!(
+            names.iter().any(|n| n == "lds" || n == "dx.op.flattenedThreadIdInGroup.i32"),
+            "wave64 DPP16 row_mask in halves mode must compute 0..63 console lane via wave_base/direct_flat, not bare 0..31 waveGetLaneIndex: {names:?}"
+        );
     }
 
     #[test]
