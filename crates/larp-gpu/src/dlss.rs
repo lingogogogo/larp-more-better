@@ -4277,11 +4277,15 @@ fn plan_rr_guides(list: &crate::host::HostList, targets: [This; 3]) -> Result<Gu
             let (placed_alias, pooled, layout) = copies[undefined.slot]
                 .as_ref()
                 .map_or((false, false, None), |(copy, alias, layout)| (*alias, copy.pooled(), *layout));
+            let target = targets[undefined.slot] as usize;
             tracing::warn!(
                 slot = undefined.slot,
+                target = format_args!("{target:#x}"),
+                tracked_slot = crate::gbuffer::guide_slot(target),
                 placed_alias,
                 pooled,
                 ?layout,
+                frame = crate::frame::current(),
                 seen = seen + 1,
                 "DLSS Ray Reconstruction: guide (0 albedo, 1 normals, 2 specular) has no defined layout"
             );
@@ -5407,9 +5411,16 @@ mod rr_tests {
             (owner, copy)
         };
         let guides = [make(), make(), make()];
+        let alternate_guides = [make(), make(), make()];
         let other = make();
         let title = |t: &(IUnknown, Arc<crate::resource::HostTexture>)| t.0.as_raw() as usize;
-        assert!(guides.iter().chain([&other]).all(|t| !t.1.pooled()));
+        assert!(
+            guides
+                .iter()
+                .chain(&alternate_guides)
+                .chain([&other])
+                .all(|t| !t.1.pooled())
+        );
         let entries = |list: &crate::host::HostList, records: &[TextureRecord]| {
             let group = BarrierGroup { kind: GROUP_TEXTURE, count: records.len() as u32, records: records.as_ptr().cast() };
             crate::barriers::title_groups(list, 1, from_ref(&group).cast());
@@ -5432,11 +5443,20 @@ mod rr_tests {
         let gone = [SYNC_PIXEL_SHADING, crate::barriers::SYNC_NONE];
         let gone_access = [crate::barriers::ACCESS_SHADER_RESOURCE, crate::barriers::ACCESS_NO_ACCESS];
 
+        crate::gbuffer::clear();
         crate::gbuffer::watch(true);
         let mut slots = [0usize; 8];
         slots[..3].copy_from_slice(&guides.each_ref().map(title));
         crate::gbuffer::targets_bound(&[29, 28, 28, 28, 34, 28, 0, 0, 45], &slots, 0x45);
-        assert_eq!(crate::gbuffer::guide_slot(title(&guides[2])), Some(2));
+        let mut alternate_slots = [0usize; 8];
+        alternate_slots[..3].copy_from_slice(&alternate_guides.each_ref().map(title));
+        crate::gbuffer::targets_bound(
+            &[29, 28, 28, 28, 34, 28, 0, 0, 45],
+            &alternate_slots,
+            0x46,
+        );
+        assert_eq!(crate::gbuffer::guide_slot(title(&guides[1])), Some(1));
+        assert_eq!(crate::gbuffer::guide_slot(title(&alternate_guides[1])), Some(1));
 
         let list = host.new_list().expect("direct command list");
         list.mark_work();

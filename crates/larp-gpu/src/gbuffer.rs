@@ -17,7 +17,10 @@
 //! ray reconstruction.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 use crate::object::This;
 
@@ -90,8 +93,9 @@ pub(crate) fn watching() -> bool {
     WATCHING.load(Relaxed)
 }
 
-/// The last G-buffer bound: the title resources in the guide slots, whether
+/// A recently bound G-buffer set: title resources in the guide slots, whether
 /// the albedo target was bound sRGB, its size and the frame.
+#[derive(Clone, Copy)]
 struct Seen {
     slots: [usize; 3],
     albedo_srgb: bool,
@@ -132,18 +136,16 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8], depth: usize
     if all.is_empty() {
         tracing::info!(size = ?seen.size, ?formats, "DLSS Ray Reconstruction: the title's G-buffer found (its guides come from it)");
     }
+    let now = seen.frame;
     let larger_current = all.iter().any(|kept| {
         (seen.size[0] < kept.size[0] || seen.size[1] < kept.size[1])
             && seen.frame.saturating_sub(kept.frame) < REPLACED_AFTER
     });
     if larger_current {
         SMALLER_PASSED.fetch_add(1, Relaxed);
-    } else {
-        for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
-            target.store(resource, Relaxed);
-        }
     }
     keep(&mut all, seen);
+    publish_guide_targets(&all, now);
 }
 
 fn area(size: [u32; 2]) -> u64 {
@@ -173,10 +175,8 @@ fn keep(all: &mut Vec<Seen>, seen: Seen) {
 /// targets are made again (a stale one kept ray reconstruction off).
 pub(crate) fn clear() {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    for target in &GUIDE_TARGETS {
-        target.store(0, Relaxed);
-    }
     seen.clear();
+    publish_guide_targets(&seen, crate::frame::current());
 }
 
 fn pairs(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
@@ -235,14 +235,58 @@ fn not_own_taken(seen: (usize, usize), dispatch: (usize, usize), size: [u32; 2])
     }
 }
 
-static GUIDE_TARGETS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+const GUIDE_TARGET_CAPACITY: usize = KEPT * GUIDE_SLOTS.len();
 
-/// The guide slot title resource `resource` is bound to in the G-buffer kept, while binds are watched.
+static GUIDE_TARGETS: [[AtomicUsize; GUIDE_TARGET_CAPACITY]; 2] = [
+    [const { AtomicUsize::new(0) }; GUIDE_TARGET_CAPACITY],
+    [const { AtomicUsize::new(0) }; GUIDE_TARGET_CAPACITY],
+];
+static GUIDE_TARGETS_VERSION: AtomicU64 = AtomicU64::new(0);
+
+fn publish_guide_targets_into(targets: &[AtomicUsize], all: &[Seen], now: u64) {
+    for target in targets {
+        target.store(0, Relaxed);
+    }
+    for (set, seen) in all
+        .iter()
+        .filter(|seen| now.saturating_sub(seen.frame) <= FRESH_FRAMES)
+        .take(KEPT)
+        .enumerate()
+    {
+        for (slot, &resource) in seen.slots.iter().enumerate() {
+            targets[set * GUIDE_SLOTS.len() + slot].store(resource, Relaxed);
+        }
+    }
+}
+
+/// Called with `SEEN` locked; fresh sets can be in flight concurrently, so barrier hooks read
+/// this double-buffered snapshot without taking the selection lock.
+fn publish_guide_targets(all: &[Seen], now: u64) {
+    let next = GUIDE_TARGETS_VERSION.load(Relaxed).wrapping_add(1);
+    publish_guide_targets_into(&GUIDE_TARGETS[(next & 1) as usize], all, now);
+    GUIDE_TARGETS_VERSION.store(next, Release);
+}
+
+fn guide_slot_in(targets: impl Iterator<Item = usize>, resource: usize) -> Option<usize> {
+    targets
+        .enumerate()
+        .find_map(|(at, target)| (target == resource).then_some(at % GUIDE_SLOTS.len()))
+}
+
+/// The guide slot title resource `resource` is bound to in any fresh G-buffer
+/// set, while binds are watched.
 pub(crate) fn guide_slot(resource: usize) -> Option<usize> {
     if resource == 0 || !watching() {
         return None;
     }
-    GUIDE_TARGETS.iter().position(|target| target.load(Relaxed) == resource)
+    loop {
+        let version = GUIDE_TARGETS_VERSION.load(Acquire);
+        let targets = &GUIDE_TARGETS[(version & 1) as usize];
+        let slot = guide_slot_in(targets.iter().map(|target| target.load(Relaxed)), resource);
+        if GUIDE_TARGETS_VERSION.load(Acquire) == version {
+            return slot;
+        }
+    }
 }
 
 /// Whether a title entry taking a guide target to the undefined layout keeps the host layout: no discard flag
@@ -262,18 +306,25 @@ pub(crate) fn guides_planned() {
 static GUIDE_DISCARDS: AtomicU64 = AtomicU64::new(0);
 
 /// Logs, rate limited, a title entry taking the target of guide `slot` to the undefined layout.
-pub(crate) fn guide_discarded(slot: usize, layout: [u32; 2], kept: bool, list: u64) {
-    let seen = GUIDE_DISCARDS.fetch_add(1, Relaxed);
-    if seen < 8 || seen % 4096 == 0 {
+pub(crate) fn guide_discarded(
+    slot: usize,
+    resource: usize,
+    layout: [u32; 2],
+    kept: bool,
+    list: u64,
+) {
+    let seen = GUIDE_DISCARDS.fetch_add(1, Relaxed) + 1;
+    if seen <= 8 || seen.is_power_of_two() {
         let frame = crate::frame::current();
         tracing::info!(
             slot,
+            resource = format_args!("{resource:#x}"),
             ?layout,
             kept,
             list,
             frame,
             planned_this_frame = GUIDES_PLANNED.load(Relaxed) == frame,
-            seen = seen + 1,
+            seen,
             "DLSS Ray Reconstruction: the title took a guide target to the undefined layout"
         );
     }
@@ -282,12 +333,19 @@ pub(crate) fn guide_discarded(slot: usize, layout: [u32; 2], kept: bool, list: u
 static GUIDE_DISCARD_FLAGS: AtomicU64 = AtomicU64::new(0);
 
 /// Logs, rate limited, if the title ever sets `DISCARD` (`flags & 1 != 0`) on a guide slot (`0..=2`).
-pub(crate) fn guide_discard_flagged(slot: usize, layout: [u32; 2], flags: u32, list: u64) {
+pub(crate) fn guide_discard_flagged(
+    slot: usize,
+    resource: usize,
+    layout: [u32; 2],
+    flags: u32,
+    list: u64,
+) {
     let seen = GUIDE_DISCARD_FLAGS.fetch_add(1, Relaxed) + 1;
     if seen <= 8 || seen.is_power_of_two() {
         let frame = crate::frame::current();
         tracing::info!(
             slot,
+            resource = format_args!("{resource:#x}"),
             ?layout,
             flags = format_args!("{flags:#x}"),
             list,
@@ -315,6 +373,7 @@ pub(crate) struct Guides {
 /// The guides for a `render`-sized scene; why not if there are none.
 pub(crate) fn guides(render: [u32; 2], vectors: usize, depth: usize) -> Result<Guides, &'static str> {
     let all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::frame::current();
     let sightings: Vec<Sighting> = all
         .iter()
         .map(|s| Sighting {
@@ -323,7 +382,7 @@ pub(crate) fn guides(render: [u32; 2], vectors: usize, depth: usize) -> Result<G
             own: pairs((s.vectors, s.depth), (vectors, depth)),
         })
         .collect();
-    let at = pick(&sightings, crate::frame::current(), render)?;
+    let at = pick(&sightings, now, render)?;
     let seen = &all[at];
     if !sightings[at].own {
         not_own_taken((seen.vectors, seen.depth), (vectors, depth), seen.size);
@@ -332,9 +391,7 @@ pub(crate) fn guides(render: [u32; 2], vectors: usize, depth: usize) -> Result<G
     if targets.iter().any(|&t| !crate::resource::is_resource(t)) {
         return Err("a G-buffer target of a guide is gone");
     }
-    for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
-        target.store(resource, Relaxed);
-    }
+    publish_guide_targets(&all, now);
     Ok(Guides {
         targets,
         albedo_srgb: seen.albedo_srgb,
@@ -382,6 +439,22 @@ mod tests {
         assert!(!keeps_guide_layout([undefined, undefined], 0, true, false, false));
         assert!(!keeps_guide_layout([undefined, 2], 0, true, false, false));
         assert!(!keeps_guide_layout([1, 2], 0, true, false, false));
+    }
+
+    #[test]
+    fn every_fresh_candidate_gbuffer_remains_tracked() {
+        let first = pass(10, [2560, 1440], 0x1000);
+        let second = pass(11, [2560, 1440], 0x2000);
+        let stale = pass(9, [2560, 1440], 0x3000);
+        let targets: [AtomicUsize; GUIDE_TARGET_CAPACITY] =
+            std::array::from_fn(|_| AtomicUsize::new(0));
+        publish_guide_targets_into(&targets, &[first, second, stale], 11);
+
+        let slot_of =
+            |resource| guide_slot_in(targets.iter().map(|target| target.load(Relaxed)), resource);
+        assert_eq!(slot_of(first.slots[1]), Some(1));
+        assert_eq!(slot_of(second.slots[1]), Some(1));
+        assert_eq!(slot_of(stale.slots[1]), None);
     }
 
     #[test]
