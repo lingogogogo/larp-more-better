@@ -148,7 +148,7 @@ fn encode(hdr: bool, v: f64) -> f32 {
 fn the_colour_filter_lifts_blue_and_keeps_luminance_grey_and_pure_yellow() -> windows::core::Result<()> {
     let bench = Bench::new()?;
     for hdr in [false, true] {
-        let with = |yellow_cut| Colours { exposure_mul: 1.0, yellow_cut, hdr };
+        let with = |yellow_cut| Colours { exposure_mul: 1.0, yellow_cut, perceptual_cut: 0.0, hdr };
         let scale = if hdr { 1000.0 } else { 1.0 };
         let warm = [encode(hdr, 0.9 * scale), encode(hdr, 0.8 * scale), encode(hdr, 0.4 * scale), 1.0];
         assert_eq!(bench.pixel(warm, false, with(0.0))?, warm, "off leaves the picture alone, HDR {hdr}");

@@ -251,6 +251,8 @@
         "setting.bvh_quality.label": "光追结构品质",
         "setting.color_filter.about": "减轻画面的偏黄色调。0% 保持不变；200% 校正最强。",
         "setting.color_filter.label": "颜色滤镜",
+        "setting.color_filter_method.about": "选择强度设置作用于哪种色彩滤镜：RGB 提蓝法增加蓝光，感知法锁定 CIE L* 只移动黄蓝轴。同一时间只生效一种。",
+        "setting.color_filter_method.label": "色彩滤镜方案",
         "setting.damage_models_enabled.about": "载具和物体的损毁模型。",
         "setting.damage_models_enabled.label": "损毁模型",
         "setting.decal_quality.about": "贴花品质。",

@@ -1437,6 +1437,9 @@
     "LMB Native": "LMB 原生",
     "Close GTA VI before applying the update": "应用更新前请先关闭 GTA VI",
     "Cable anti-aliasing": "线缆抗锯齿",
-    "Colour filter": "色彩滤镜"
+    "Colour filter": "色彩滤镜强度",
+    "Colour filter method": "色彩滤镜方案",
+    "RGB lift": "RGB 提蓝（原方案）",
+    "Perceptual (L* fixed)": "感知法（锁定 L*）"
   }
 }

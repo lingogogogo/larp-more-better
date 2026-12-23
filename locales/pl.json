@@ -247,6 +247,8 @@
         "setting.bvh_quality.label": "Struktury ray tracingu",
         "setting.color_filter.about": "Zmniejsza żółty odcień obrazu. 0% nic nie zmienia; 200% daje najsilniejszą korektę.",
         "setting.color_filter.label": "Filtr koloru",
+        "setting.color_filter_method.about": "Which colour filter the strength setting drives: RGB lift adds blue, Perceptual keeps CIE L* fixed. Only one is active at a time.",
+        "setting.color_filter_method.label": "Colour filter method",
         "setting.damage_models_enabled.about": "Modele zniszczeń pojazdów i obiektów.",
         "setting.damage_models_enabled.label": "Modele zniszczeń",
         "setting.decal_quality.about": "Jakość decali (naklejek na powierzchniach).",

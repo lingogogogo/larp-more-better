@@ -250,6 +250,8 @@
     "setting.bvh_quality.label": "Качество структур RT (BVH)",
     "setting.color_filter.about": "Уменьшает жёлтый оттенок изображения. 0% — без изменений; 200% — самая сильная коррекция.",
     "setting.color_filter.label": "Цветовой фильтр",
+    "setting.color_filter_method.about": "Выбирает метод для силы цветового фильтра: RGB lift добавляет синий, Perceptual сохраняет CIE L* и сдвигает только ось жёлтый-синий. Активен только один метод.",
+    "setting.color_filter_method.label": "Метод цветового фильтра",
     "setting.damage_models_enabled.about": "Модели повреждений транспорта и объектов.",
     "setting.damage_models_enabled.label": "Модели повреждений",
     "setting.decal_quality.about": "Качество декалей (следы, граффити, выбоины).",

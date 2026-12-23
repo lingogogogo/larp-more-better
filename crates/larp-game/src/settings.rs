@@ -48,6 +48,9 @@ pub enum Target {
     /// Live reduction of the picture's yellow cast (`larp_gpu::planes`), in
     /// percent: 0 to 200.
     ColorFilter,
+    /// Which method the colour filter strength drives (`larp_gpu::planes`):
+    /// 0 = RGB blue lift, 1 = perceptual CIE L*-locked yellow-blue axis.
+    ColorFilterMethod,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -102,6 +105,7 @@ impl Target {
             Target::CableAa => Some("on"),
             Target::Exposure => Some("0.0 EV"),
             Target::ColorFilter => Some("0%"),
+            Target::ColorFilterMethod => Some("RGB lift"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
@@ -138,6 +142,7 @@ impl Target {
             | Target::HudScale
             | Target::Exposure
             | Target::ColorFilter
+            | Target::ColorFilterMethod
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -481,6 +486,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("0%", 0.0), c("25%", 25.0), c("50%", 50.0), c("75%", 75.0), c("100%", 100.0), c("125%", 125.0), c("150%", 150.0), c("175%", 175.0), c("200%", 200.0)],
         when: When::Now,
         env: Some("LARP_COLOR_FILTER"),
+    },
+    Setting {
+        key: "color_filter_method",
+        page: Page::Picture,
+        label: "Colour filter method",
+        about: "Which colour filter the strength setting drives: RGB lift (blue light added, luminance kept) or Perceptual (CIE L* fixed, yellow-blue axis moved). Only one is active at a time.",
+        target: Target::ColorFilterMethod,
+        choices: &[c("RGB lift", 0.0), c("Perceptual (L* fixed)", 1.0)],
+        when: When::Now,
+        env: Some("LARP_COLOR_FILTER_METHOD"),
     },
     Setting {
         key: "frame_generation",

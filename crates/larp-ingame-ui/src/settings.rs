@@ -93,6 +93,7 @@ pub enum SettingId {
     Refresh,
     Hdr,
     Exposure,
+    ColorFilterMethod,
     ColorFilter,
     HdrPeak,
     Sharpening,
@@ -285,7 +286,7 @@ pub enum SettingId {
     CableAa,
 }
 
-pub const SETTING_COUNT: usize = 205;
+pub const SETTING_COUNT: usize = 206;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [
@@ -304,6 +305,7 @@ impl SettingId {
         SettingId::Refresh,
         SettingId::Hdr,
         SettingId::Exposure,
+        SettingId::ColorFilterMethod,
         SettingId::ColorFilter,
         SettingId::HdrPeak,
         SettingId::Sharpening,
@@ -513,6 +515,7 @@ impl SettingId {
         match self {
             Self::RrPreset => Some("rr_preset"),
             Self::Exposure => Some("exposure"),
+            Self::ColorFilterMethod => Some("color_filter_method"),
             Self::ColorFilter => Some("color_filter"),
             Self::HudPlacement => Some("hud_placement"),
             Self::HudScale => Some("hud_scale"),
@@ -905,6 +908,22 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         "Zero keeps the original brightness."
     ),
     SettingSpec {
+        id: SettingId::ColorFilterMethod,
+        label: "Colour Filter Method",
+        home: Tab::DisplayHdr,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &game_choices::<{ game_def(SettingId::ColorFilterMethod).choices.len() + 1 }>(
+            SettingId::ColorFilterMethod,
+        ),
+        default: 0,
+        blurb: [
+            "Which colour filter the strength below drives.",
+            "RGB lift adds blue; Perceptual keeps CIE L* fixed.",
+        ],
+    },
+    SettingSpec {
         id: SettingId::ColorFilter,
         label: "Colour Filter",
         home: Tab::DisplayHdr,
@@ -917,7 +936,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         default: 0,
         blurb: [
             "Reduces the yellow cast in the picture.",
-            "0% leaves it unchanged; 200% is the strongest.",
+            "Strength for the method above; 0% is off, 200% the strongest.",
         ],
     },
     SettingSpec {

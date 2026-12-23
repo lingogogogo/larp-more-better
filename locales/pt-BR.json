@@ -247,6 +247,8 @@
         "setting.bvh_quality.label": "Qualidade de estruturas RT",
         "setting.color_filter.about": "Reduz o tom amarelado da imagem. 0% não muda nada; 200% aplica a correção mais forte.",
         "setting.color_filter.label": "Filtro de cor",
+        "setting.color_filter_method.about": "Which colour filter the strength setting drives: RGB lift adds blue, Perceptual keeps CIE L* fixed. Only one is active at a time.",
+        "setting.color_filter_method.label": "Colour filter method",
         "setting.damage_models_enabled.about": "Modelos de dano de veículos e objetos.",
         "setting.damage_models_enabled.label": "Modelos de dano",
         "setting.decal_quality.about": "Qualidade dos decalques.",

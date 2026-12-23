@@ -53,6 +53,7 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_SKIP_BINK` | `0`, `1`, `all` | `0` | Skips Bink movies: `1` those that play once (logos, intros), `all` the looping ones too (menu backgrounds, which then stay dark). Movies looked up by `GetProcAddress` are not wrapped. |
 | `LARP_EXPOSURE` | `-2.0` .. `+2.0` | `0.0` | Live brightness offset in EV (also adjustable live in the `F10` menu). |
 | `LARP_COLOR_FILTER` | `0` .. `200` | `0` | Reduces the picture's yellow cast, in percent (also adjustable live in the `F10` menu). |
+| `LARP_COLOR_FILTER_METHOD` | `RGB lift`, `Perceptual (L* fixed)` | `RGB lift` | Which method `LARP_COLOR_FILTER` drives: RGB blue lift or the CIE L*-locked perceptual yellow-blue filter. Only one is active at a time (also live in `F10`). |
 | `LARP_HDR` | `0`, `1` | `0` | Enables native HDR10 (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`) when Windows HDR is on. |
 | `LARP_HDR_MAX_NITS` | `200..10000` | EDID | Overrides display peak luminance reported to the title in HDR10 mode. |
 | `LARP_HDR_PAPER_WHITE` | `80..500` | `150` | SDR HUD / UI brightness in nits when `LARP_HDR=1`. |

@@ -1179,7 +1179,8 @@ pub fn game_setting_location<'a>(key: &'a str) -> (&'static str, &'a str) {
         | "reflex"
         | "vram_limit"
         | "tree_tessellation_enabled"
-        | "color_filter" => ("graphics", key),
+        | "color_filter"
+        | "color_filter_method" => ("graphics", key),
         _ => ("graphics.game", key),
     }
 }
@@ -1204,6 +1205,7 @@ pub const CANONICAL_GAME_KEYS: &[(&str, &str, &str)] = &[
     ("graphics", "vram_limit", "vram_limit"),
     ("graphics", "tree_tessellation_enabled", "tree_tessellation_enabled"),
     ("graphics", "color_filter", "color_filter"),
+    ("graphics", "color_filter_method", "color_filter_method"),
 ];
 
 /// Converts an `lmb.toml` value for a `SETTINGS` key into the text token expected by

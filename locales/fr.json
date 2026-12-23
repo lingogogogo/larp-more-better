@@ -251,6 +251,8 @@
         "setting.bvh_quality.label": "Structure ray tracing",
         "setting.color_filter.about": "Réduit la dominante jaune de l'image. 0 % ne change rien ; 200 % applique la correction la plus forte.",
         "setting.color_filter.label": "Filtre de couleur",
+        "setting.color_filter_method.about": "Which colour filter the strength setting drives: RGB lift adds blue, Perceptual keeps CIE L* fixed. Only one is active at a time.",
+        "setting.color_filter_method.label": "Colour filter method",
         "setting.damage_models_enabled.about": "Modèles de dégâts des véhicules et objets.",
         "setting.damage_models_enabled.label": "Modèles de dégâts",
         "setting.decal_quality.about": "Qualité des décalcomanies.",

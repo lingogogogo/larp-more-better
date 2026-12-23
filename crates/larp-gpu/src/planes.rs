@@ -41,6 +41,7 @@ cbuffer Params : register(b0) {
     uint flags;
     float bar_u_scale;
     float yellow_cut;
+    float perceptual_cut;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -70,6 +71,54 @@ float3 srgb_to_linear(float3 v) {
 float3 linear_to_srgb(float3 v) {
     v = saturate(v);
     return lerp(v * 12.92, 1.055 * pow(max(v, 1e-8), 1.0 / 2.4) - 0.055, step(0.0031308, v));
+}
+// CIE 1976 L*a*b* (D65) for the perceptual colour filter. Input/output is linear RGB
+// normalized to 0..1 (Rec.709 for SDR, Rec.2020 for HDR). Luminance Y = f^-1((L+16)/116)
+// depends only on L*, so holding L* fixed holds physical luminance fixed too.
+float3 rgb_to_xyz(float3 rgb, bool hdr) {
+    if (hdr) {
+        return float3(
+            0.6369580483 * rgb.r + 0.1446169036 * rgb.g + 0.1688809752 * rgb.b,
+            0.2627002120 * rgb.r + 0.6779980715 * rgb.g + 0.0593017165 * rgb.b,
+            0.0280726930 * rgb.g + 1.0609850577 * rgb.b);
+    }
+    return float3(
+        0.4124564 * rgb.r + 0.3575761 * rgb.g + 0.1804375 * rgb.b,
+        0.2126729 * rgb.r + 0.7151522 * rgb.g + 0.0721750 * rgb.b,
+        0.0193339 * rgb.r + 0.1191920 * rgb.g + 0.9503041 * rgb.b);
+}
+float3 xyz_to_rgb(float3 xyz, bool hdr) {
+    if (hdr) {
+        return float3(
+            1.7166511880 * xyz.x - 0.3556707838 * xyz.y - 0.2533662814 * xyz.z,
+           -0.6666843518 * xyz.x + 1.6164812366 * xyz.y + 0.0157685458 * xyz.z,
+            0.0176398574 * xyz.x - 0.0427706133 * xyz.y + 0.9421031212 * xyz.z);
+    }
+    return float3(
+        3.2404542 * xyz.x - 1.5371385 * xyz.y - 0.4985314 * xyz.z,
+       -0.9692660 * xyz.x + 1.8760108 * xyz.y + 0.0415560 * xyz.z,
+        0.0556434 * xyz.x - 0.2040259 * xyz.y + 1.0572252 * xyz.z);
+}
+float lab_f(float t) {
+    return t > 0.008856 ? pow(max(t, 0.0), 1.0 / 3.0) : (7.787 * t + 16.0 / 116.0);
+}
+float lab_finv(float t) {
+    float t3 = t * t * t;
+    return t3 > 0.008856 ? t3 : (t - 16.0 / 116.0) / 7.787;
+}
+float3 linear_to_lab(float3 rgb, bool hdr) {
+    float3 xyz = rgb_to_xyz(rgb, hdr);
+    float fx = lab_f(xyz.x / 0.95047);
+    float fy = lab_f(xyz.y);
+    float fz = lab_f(xyz.z / 1.08883);
+    return float3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+}
+float3 lab_to_linear(float L, float a, float b, bool hdr) {
+    float fy = (L + 16.0) / 116.0;
+    float fx = fy + a / 500.0;
+    float fz = fy - b / 200.0;
+    float3 xyz = float3(0.95047 * lab_finv(fx), lab_finv(fy), 1.08883 * lab_finv(fz));
+    return xyz_to_rgb(xyz, hdr);
 }
 // Area-filter fetch: bilinear when upscaling/1:1, exact texel-coverage box
 // integral when downscaling (e.g. 3840x2160 HUD plane over 1440p/1080p) so thin UI text never shimmers.
@@ -129,16 +178,59 @@ float4 texel(Corner c) : SV_Target {
         col.a = alpha;
         return col;
     }
-    if (yellow_cut > 0.0) {
+    if (yellow_cut > 0.0 || perceptual_cut > 0.0) {
         bool hdr = (flags & 1u) != 0u;
         float3 rgb = hdr ? pq_to_linear(col.rgb) : srgb_to_linear(col.rgb);
-        // Only the excess red and green share over blue is the cast. Per 100%
-        // the lift stops at 30% of blue's own light (60% at 200%), so saturated
-        // yellows stay yellow and the curve stays linear up to 200%.
-        float lift = yellow_cut * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
-        if (lift > 0.0) {
-            // Take the added luminance (BT.2020 or BT.709 blue) back out.
-            rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
+        float peak = hdr ? 10000.0 : 1.0;
+        bool changed = false;
+        // Method A (RGB blue lift). Only the excess red and green share over blue is
+        // the cast. Per 100% the lift stops at 30% of blue's own light (60% at 200%).
+        if (yellow_cut > 0.0) {
+            float lift = yellow_cut * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
+            if (lift > 0.0) {
+                // Take the added luminance (BT.2020 or BT.709 blue) back out.
+                rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
+                // Gamut guard: if the blue lift overshoots the output range (especially
+                // at 125..200%), pull chroma toward the neutral colour of the same
+                // linear luminance. Both ends have this Y, so brightness is preserved.
+                float3 w = hdr ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722);
+                float luminance = dot(rgb, w);
+                float top = max(rgb.r, max(rgb.g, rgb.b));
+                if (top > peak) {
+                    float pull = saturate((top - peak) / max(top - luminance, 1e-6));
+                    rgb = lerp(rgb, float3(luminance, luminance, luminance), pull);
+                }
+                changed = true;
+            }
+        }
+        // Method B (perceptual): CIE L* is held fixed; only the yellow-blue axis b*
+        // moves toward zero (100%) or past zero to cool (200%). Out-of-gamut results
+        // are pulled toward the same-L* neutral, which keeps Y constant.
+        if (perceptual_cut > 0.0) {
+            float3 n = rgb / peak;
+            float3 lab = linear_to_lab(n, hdr);
+            if (lab.z > 0.0) {
+                float keep_b = lab.z * (1.0 - perceptual_cut);
+                float3 o = lab_to_linear(lab.x, lab.y, keep_b, hdr);
+                if (min(o.r, min(o.g, o.b)) < 0.0 || max(o.r, max(o.g, o.b)) > 1.0) {
+                    float lo = 0.0;
+                    float hi = 1.0;
+                    for (int i = 0; i < 10; ++i) {
+                        float mid = (lo + hi) * 0.5;
+                        float3 t = lab_to_linear(lab.x, lab.y * mid, keep_b * mid, hdr);
+                        if (min(t.r, min(t.g, t.b)) < 0.0 || max(t.r, max(t.g, t.b)) > 1.0) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    o = lab_to_linear(lab.x, lab.y * lo, keep_b * lo, hdr);
+                }
+                rgb = saturate(o) * peak;
+                changed = true;
+            }
+        }
+        if (changed) {
             col.rgb = hdr ? linear_to_pq(rgb) : linear_to_srgb(rgb);
         }
     }
@@ -188,6 +280,22 @@ pub fn color_filter_percent() -> u32 {
     COLOR_FILTER.load(Ordering::Relaxed)
 }
 
+/// Which method the colour filter strength drives. Only one is active at a time.
+pub const COLOR_FILTER_RGB: u32 = 0;
+pub const COLOR_FILTER_PERCEPTUAL: u32 = 1;
+static COLOR_FILTER_METHOD: AtomicU32 = AtomicU32::new(COLOR_FILTER_RGB);
+
+/// Picks the live colour filter method: [`COLOR_FILTER_RGB`] (blue lift) or
+/// [`COLOR_FILTER_PERCEPTUAL`] (CIE L*-locked yellow-blue axis).
+pub fn ask_color_filter_method(method: u32) {
+    COLOR_FILTER_METHOD.store(if method == COLOR_FILTER_PERCEPTUAL { COLOR_FILTER_PERCEPTUAL } else { COLOR_FILTER_RGB }, Ordering::Relaxed);
+}
+
+/// Current colour filter method.
+pub fn color_filter_method() -> u32 {
+    COLOR_FILTER_METHOD.load(Ordering::Relaxed)
+}
+
 /// Whether the scene has to be drawn through [`record`], not copied, because
 /// its colours change: exposure or the colour filter.
 pub(crate) fn adjusts_scene() -> bool {
@@ -211,7 +319,7 @@ pub fn exposure_status() -> String {
 const VIEWS: u32 = 64;
 
 /// The 32-bit values of the shader's `Params`.
-const CONSTANTS: usize = 5;
+const CONSTANTS: usize = 6;
 
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not
@@ -512,6 +620,7 @@ pub(crate) fn record(
 struct Colours {
     exposure_mul: f32,
     yellow_cut: f32,
+    perceptual_cut: f32,
     hdr: bool,
 }
 
@@ -519,9 +628,16 @@ impl Colours {
     /// The settings' changes to the scene; none to the interface over it (`blend`).
     fn asked(blend: bool, hdr: bool) -> Colours {
         if blend {
-            return Colours { exposure_mul: 1.0, yellow_cut: 0.0, hdr };
+            return Colours { exposure_mul: 1.0, yellow_cut: 0.0, perceptual_cut: 0.0, hdr };
         }
-        Colours { exposure_mul: exposure_ev().exp2(), yellow_cut: color_filter_percent() as f32 / 100.0, hdr }
+        let strength = color_filter_percent() as f32 / 100.0;
+        let perceptual = color_filter_method() == COLOR_FILTER_PERCEPTUAL;
+        Colours {
+            exposure_mul: exposure_ev().exp2(),
+            yellow_cut: if perceptual { 0.0 } else { strength },
+            perceptual_cut: if perceptual { strength } else { 0.0 },
+            hdr,
+        }
     }
 }
 
@@ -558,7 +674,7 @@ fn draw(
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let Colours { exposure_mul, yellow_cut, hdr } = colours;
+        let Colours { exposure_mul, yellow_cut, perceptual_cut, hdr } = colours;
         let paper_white = crate::hdr::paper_white();
         let flags: u32 = if hdr && blend {
             2
@@ -583,8 +699,14 @@ fn draw(
             bar_u_scale = interface_u_scale(size, source);
             vp = interface_viewport(vp, size, source);
         }
-        let constants: [u32; CONSTANTS] =
-            [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits(), yellow_cut.to_bits()];
+        let constants: [u32; CONSTANTS] = [
+            exposure_mul.to_bits(),
+            paper_white.to_bits(),
+            flags,
+            bar_u_scale.to_bits(),
+            yellow_cut.to_bits(),
+            perceptual_cut.to_bits(),
+        ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
@@ -770,6 +892,26 @@ mod tests {
             assert_eq!(Colours::asked(false, false).yellow_cut, got as f32 / 100.0, "{asked}");
             assert_eq!(Colours::asked(true, false).yellow_cut, 0.0, "the interface keeps its colours");
         }
+    }
+
+    #[test]
+    fn the_colour_filter_method_selects_exactly_one_path() {
+        ask_color_filter(150.0);
+        ask_color_filter_method(COLOR_FILTER_RGB);
+        let rgb = Colours::asked(false, false);
+        assert_eq!((rgb.yellow_cut, rgb.perceptual_cut), (1.5, 0.0));
+        ask_color_filter_method(COLOR_FILTER_PERCEPTUAL);
+        let perceptual = Colours::asked(false, false);
+        assert_eq!((perceptual.yellow_cut, perceptual.perceptual_cut), (0.0, 1.5));
+        let hdr = Colours::asked(false, true);
+        assert_eq!((hdr.yellow_cut, hdr.perceptual_cut), (0.0, 1.5));
+        ask_color_filter_method(99);
+        assert_eq!(color_filter_method(), COLOR_FILTER_RGB, "unknown methods fall back to RGB");
+        let ui = Colours::asked(true, false);
+        assert_eq!((ui.yellow_cut, ui.perceptual_cut), (0.0, 0.0), "the interface keeps its colours");
+        ask_color_filter(0.0);
+        ask_color_filter_method(COLOR_FILTER_RGB);
+        assert!(!adjusts_scene());
     }
 
     #[test]

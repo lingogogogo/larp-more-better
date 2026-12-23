@@ -250,6 +250,8 @@
         "setting.bvh_quality.label": "Ray-tracing structure quality",
         "setting.color_filter.about": "Reduces the yellow cast in the picture. 0% leaves it unchanged; 200% gives the strongest correction.",
         "setting.color_filter.label": "Colour filter",
+        "setting.color_filter_method.about": "Which colour filter the strength setting drives: RGB lift adds blue, Perceptual keeps CIE L* fixed. Only one is active at a time.",
+        "setting.color_filter_method.label": "Colour filter method",
         "setting.damage_models_enabled.about": "Damage models of vehicles and objects.",
         "setting.damage_models_enabled.label": "Damage models",
         "setting.decal_quality.about": "Quality of decals.",
