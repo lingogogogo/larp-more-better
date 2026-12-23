@@ -768,7 +768,11 @@ pub(super) fn apply(s: &mut State, id: SettingId, v: u16) -> Result<Takes, HostE
                 SettingId::RainFix => super::set_rain_fix_enabled(v == value::ON),
                 SettingId::TouchpadMap => crate::modules::gameinput::set_touchpad_map(v == value::ON),
                 SettingId::PadFirstPerson => crate::modules::gameinput::set_pad_first_person(v as u8),
-                SettingId::Vignette if vignette_live() => larp_gpu::tonemap::set_vignette_off(v == value::OFF),
+                SettingId::Vignette if vignette_live() => {
+                    let off = v == value::OFF;
+                    larp_gpu::tonemap::set_vignette_off(off);
+                    crate::screenfx::set_dark_edges(off);
+                }
                 SettingId::HdrBrightness => {
                     larp_gpu::tonemap::set_brightness(kept.parse().map_err(|_| HostError::Rejected)?);
                 }

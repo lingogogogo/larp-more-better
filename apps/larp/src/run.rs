@@ -498,16 +498,17 @@ pub fn run(
     };
     let title_vignette_off = switch_off("LARP_TITLE_VIGNETTE");
     let dark_edges_off = switch_off("LARP_DARK_EDGES") || switch_off("LARP_VIGNETTE");
-    if title_vignette_off || dark_edges_off {
-        if title_vignette_off {
-            larp_hle::screenfx::set(larp_hle::screenfx::Effect::Vignette, true);
-        }
-        if dark_edges_off {
-            larp_hle::screenfx::set_dark_edges(true);
-        }
-        // SAFETY: mapped title image; no title thread runs yet.
-        unsafe { larp_hle::screenfx::install(&hash, image.base()) };
+    if title_vignette_off {
+        larp_hle::screenfx::set(larp_hle::screenfx::Effect::Vignette, true);
     }
+    if dark_edges_off {
+        larp_hle::screenfx::set_dark_edges(true);
+    }
+    // The hook reads the flags above every frame, so F10's live Vignette row can
+    // turn the title's dark edges off and on without a restart. Install it even
+    // when everything starts on; an unmatched build only logs a warning.
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { larp_hle::screenfx::install(&hash, image.base()) };
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

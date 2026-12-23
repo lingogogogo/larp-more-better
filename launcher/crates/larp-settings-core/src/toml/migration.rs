@@ -204,6 +204,33 @@ pub fn migrate_in_place(doc: &mut LmbDoc) -> MigrationReport {
         }
     }
 
+    // The 0.6.x/0.7.0 post-effect scheme pinned the vignette with environment
+    // overrides. Move those values into the first-class graphics settings so the
+    // launcher and in-game rows own them (an override would lock those rows).
+    let legacy_vignette: Vec<(String, u8, bool)> = doc
+        .section("overrides")
+        .filter_map(|(key, value)| {
+            let kind = match key.to_ascii_uppercase().as_str() {
+                "LARP_AIM_VIGNETTE" => 0u8,
+                "LARP_DARK_EDGES" | "LARP_VIGNETTE" => 1u8,
+                "LARP_TITLE_VIGNETTE" => 2u8,
+                _ => return None,
+            };
+            Some((key.to_owned(), kind, value.as_bool()?))
+        })
+        .collect();
+    for (key, kind, on) in legacy_vignette {
+        doc.remove("overrides", &key);
+        if kind == 0 || kind == 2 {
+            doc.set("graphics", "aim_vignette", LmbValue::Bool(on));
+        }
+        if kind == 1 || kind == 2 {
+            doc.set("graphics", "vignette", LmbValue::Bool(on));
+        }
+        report.moved_keys.push(format!("overrides.{key}"));
+    }
+    doc.remove_empty_section("overrides");
+
     report
 }
 
@@ -385,5 +412,25 @@ pub(crate) fn canonical_value(def: &SettingDef, value: &LmbValue) -> Option<LmbV
             Some(LmbValue::from(token))
         }
         Kind::Text => unreachable!("handled before scalar conversion"),
+    }
+}
+
+#[cfg(test)]
+mod legacy_vignette_override_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_vignette_overrides_move_to_graphics_settings() {
+        let mut doc = LmbDoc::parse(
+            "[graphics]\nvignette = false\n[overrides]\nLARP_AIM_VIGNETTE = \"0\"\nLARP_DARK_EDGES = \"0\"\nLARP_OTHER = \"keep\"\n",
+        );
+        let report = migrate_in_place(&mut doc);
+        assert!(doc.get("overrides", "LARP_AIM_VIGNETTE").is_none());
+        assert!(doc.get("overrides", "LARP_DARK_EDGES").is_none());
+        assert_eq!(doc.get("overrides", "LARP_OTHER").and_then(|v| v.as_str()), Some("keep"));
+        assert_eq!(doc.get("graphics", "aim_vignette").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(doc.get("graphics", "vignette").and_then(|v| v.as_bool()), Some(false));
+        assert!(report.moved_keys.iter().any(|k| k.contains("LARP_AIM_VIGNETTE")));
+        assert!(report.moved_keys.iter().any(|k| k.contains("LARP_DARK_EDGES")));
     }
 }
