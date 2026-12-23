@@ -93,8 +93,8 @@ pub enum SettingId {
     Refresh,
     Hdr,
     Exposure,
-    ColorFilterMethod,
     ColorFilter,
+    ColourTemperature,
     HdrPeak,
     Sharpening,
     TextureDetail,
@@ -305,8 +305,8 @@ impl SettingId {
         SettingId::Refresh,
         SettingId::Hdr,
         SettingId::Exposure,
-        SettingId::ColorFilterMethod,
         SettingId::ColorFilter,
+        SettingId::ColourTemperature,
         SettingId::HdrPeak,
         SettingId::Sharpening,
         SettingId::TextureDetail,
@@ -515,8 +515,8 @@ impl SettingId {
         match self {
             Self::RrPreset => Some("rr_preset"),
             Self::Exposure => Some("exposure"),
-            Self::ColorFilterMethod => Some("color_filter_method"),
             Self::ColorFilter => Some("color_filter"),
+            Self::ColourTemperature => Some("color_temperature"),
             Self::HudPlacement => Some("hud_placement"),
             Self::HudScale => Some("hud_scale"),
             Self::VramLimit => Some("vram_limit"),
@@ -908,22 +908,6 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         "Zero keeps the original brightness."
     ),
     SettingSpec {
-        id: SettingId::ColorFilterMethod,
-        label: "Colour Filter Method",
-        home: Tab::DisplayHdr,
-        advanced: false,
-        when: When::Now,
-        control: Control::Choice,
-        options: &game_choices::<{ game_def(SettingId::ColorFilterMethod).choices.len() + 1 }>(
-            SettingId::ColorFilterMethod,
-        ),
-        default: 0,
-        blurb: [
-            "Which colour filter the strength below drives.",
-            "RGB lift adds blue; Perceptual keeps CIE L* fixed.",
-        ],
-    },
-    SettingSpec {
         id: SettingId::ColorFilter,
         label: "Colour Filter",
         home: Tab::DisplayHdr,
@@ -936,7 +920,23 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         default: 0,
         blurb: [
             "Reduces the yellow cast in the picture.",
-            "Strength for the method above; 0% is off, 200% the strongest.",
+            "0% leaves it unchanged; 200% is the strongest.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::ColourTemperature,
+        label: "Colour Temperature",
+        home: Tab::DisplayHdr,
+        advanced: false,
+        when: When::Now,
+        control: Control::Slider,
+        options: &game_choices::<{ game_def(SettingId::ColourTemperature).choices.len() + 1 }>(
+            SettingId::ColourTemperature,
+        ),
+        default: 0,
+        blurb: [
+            "White-balance target for the game's warm 4600K grade.",
+            "4600K leaves it untouched; 6500K neutralises; 10000K is cool.",
         ],
     },
     SettingSpec {

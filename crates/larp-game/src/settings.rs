@@ -48,9 +48,9 @@ pub enum Target {
     /// Live reduction of the picture's yellow cast (`larp_gpu::planes`), in
     /// percent: 0 to 200.
     ColorFilter,
-    /// Which method the colour filter strength drives (`larp_gpu::planes`):
-    /// 0 = RGB blue lift, 1 = perceptual CIE L*-locked yellow-blue axis.
-    ColorFilterMethod,
+    /// White-balance target for the game's warm 4600 K grade (`larp_gpu::planes`),
+    /// in Kelvin: 4600 = untouched, higher = cooler (up to 10000).
+    ColourTemperature,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -105,7 +105,7 @@ impl Target {
             Target::CableAa => Some("on"),
             Target::Exposure => Some("0.0 EV"),
             Target::ColorFilter => Some("0%"),
-            Target::ColorFilterMethod => Some("RGB lift"),
+            Target::ColourTemperature => Some("4600K"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
@@ -142,7 +142,7 @@ impl Target {
             | Target::HudScale
             | Target::Exposure
             | Target::ColorFilter
-            | Target::ColorFilterMethod
+            | Target::ColourTemperature
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -488,14 +488,14 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_COLOR_FILTER"),
     },
     Setting {
-        key: "color_filter_method",
+        key: "color_temperature",
         page: Page::Picture,
-        label: "Colour filter method",
-        about: "Which colour filter the strength setting drives: RGB lift (blue light added, luminance kept) or Perceptual (CIE L* fixed, yellow-blue axis moved). Only one is active at a time.",
-        target: Target::ColorFilterMethod,
-        choices: &[c("RGB lift", 0.0), c("Perceptual (L* fixed)", 1.0)],
+        label: "Colour temperature",
+        about: "White-balance target for the game's warm 4600 K grade. 4600K leaves it untouched; higher cools it: 5000K, 5500K, 6000K, 6500K (neutral), 7000K, 7500K, 8000K, 9000K, 10000K.",
+        target: Target::ColourTemperature,
+        choices: &[c("4600K", 4600.0), c("5000K", 5000.0), c("5500K", 5500.0), c("6000K", 6000.0), c("6500K", 6500.0), c("7000K", 7000.0), c("7500K", 7500.0), c("8000K", 8000.0), c("9000K", 9000.0), c("10000K", 10000.0)],
         when: When::Now,
-        env: Some("LARP_COLOR_FILTER_METHOD"),
+        env: Some("LARP_COLOR_TEMPERATURE"),
     },
     Setting {
         key: "frame_generation",

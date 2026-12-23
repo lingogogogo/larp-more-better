@@ -819,21 +819,12 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.strip_suffix('%').unwrap_or(t).trim().parse::<f64>().ok().filter(|v| (0.0..=200.0).contains(v)),
         },
-        Target::ColorFilterMethod => {
+        Target::ColourTemperature => {
             let t = text.trim();
-            if t.eq_ignore_ascii_case("rgb") || t.eq_ignore_ascii_case("rgb lift") || t.eq_ignore_ascii_case("lift") || t == "0" {
-                Some(0.0)
-            } else if t.eq_ignore_ascii_case("perceptual")
-                || t.eq_ignore_ascii_case("perceptual (l* fixed)")
-                || t.eq_ignore_ascii_case("perceptual (l*-locked)")
-                || t.eq_ignore_ascii_case("perceptual (l* locked)")
-                || t.eq_ignore_ascii_case("lab")
-                || t == "1"
-            {
-                Some(1.0)
-            } else {
-                None
-            }
+            let t = t.strip_suffix('K').or_else(|| t.strip_suffix('k')).unwrap_or(t).trim();
+            let k = t.parse::<f64>().ok()?;
+            // Whole Kelvin only; 0, "off" or "default" mean the untouched 4600 K game grade.
+            (k.is_finite() && k >= 1000.0 && k <= 20000.0).then(|| k.clamp(4600.0, 10000.0))
         }
         Target::TextureBias => match text.trim() {
             t if ["auto", "nvidia", "nyquist", "soft"].iter().any(|curve| t.eq_ignore_ascii_case(curve)) => Some(-1.0),
@@ -1122,7 +1113,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CableAa => larp_gpu::dlss::ask_cable_aa(value.unwrap_or(1.0) >= 0.5),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::ColorFilter => larp_gpu::planes::ask_color_filter(value.unwrap_or(0.0)),
-        Target::ColorFilterMethod => larp_gpu::planes::ask_color_filter_method(if value.unwrap_or(0.0) >= 0.5 { 1 } else { 0 }),
+        Target::ColourTemperature => larp_gpu::planes::ask_colour_temperature(value.unwrap_or(4600.0)),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => larp_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
@@ -1894,7 +1885,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HudScale
             | Target::Exposure
             | Target::ColorFilter
-            | Target::ColorFilterMethod
+            | Target::ColourTemperature
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -1949,7 +1940,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HudScale
             | Target::Exposure
             | Target::ColorFilter
-            | Target::ColorFilterMethod
+            | Target::ColourTemperature
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail

@@ -41,7 +41,9 @@ cbuffer Params : register(b0) {
     uint flags;
     float bar_u_scale;
     float yellow_cut;
-    float perceptual_cut;
+    float temp_gain_r;
+    float temp_gain_g;
+    float temp_gain_b;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -71,54 +73,6 @@ float3 srgb_to_linear(float3 v) {
 float3 linear_to_srgb(float3 v) {
     v = saturate(v);
     return lerp(v * 12.92, 1.055 * pow(max(v, 1e-8), 1.0 / 2.4) - 0.055, step(0.0031308, v));
-}
-// CIE 1976 L*a*b* (D65) for the perceptual colour filter. Input/output is linear RGB
-// normalized to 0..1 (Rec.709 for SDR, Rec.2020 for HDR). Luminance Y = f^-1((L+16)/116)
-// depends only on L*, so holding L* fixed holds physical luminance fixed too.
-float3 rgb_to_xyz(float3 rgb, bool hdr) {
-    if (hdr) {
-        return float3(
-            0.6369580483 * rgb.r + 0.1446169036 * rgb.g + 0.1688809752 * rgb.b,
-            0.2627002120 * rgb.r + 0.6779980715 * rgb.g + 0.0593017165 * rgb.b,
-            0.0280726930 * rgb.g + 1.0609850577 * rgb.b);
-    }
-    return float3(
-        0.4124564 * rgb.r + 0.3575761 * rgb.g + 0.1804375 * rgb.b,
-        0.2126729 * rgb.r + 0.7151522 * rgb.g + 0.0721750 * rgb.b,
-        0.0193339 * rgb.r + 0.1191920 * rgb.g + 0.9503041 * rgb.b);
-}
-float3 xyz_to_rgb(float3 xyz, bool hdr) {
-    if (hdr) {
-        return float3(
-            1.7166511880 * xyz.x - 0.3556707838 * xyz.y - 0.2533662814 * xyz.z,
-           -0.6666843518 * xyz.x + 1.6164812366 * xyz.y + 0.0157685458 * xyz.z,
-            0.0176398574 * xyz.x - 0.0427706133 * xyz.y + 0.9421031212 * xyz.z);
-    }
-    return float3(
-        3.2404542 * xyz.x - 1.5371385 * xyz.y - 0.4985314 * xyz.z,
-       -0.9692660 * xyz.x + 1.8760108 * xyz.y + 0.0415560 * xyz.z,
-        0.0556434 * xyz.x - 0.2040259 * xyz.y + 1.0572252 * xyz.z);
-}
-float lab_f(float t) {
-    return t > 0.008856 ? pow(max(t, 0.0), 1.0 / 3.0) : (7.787 * t + 16.0 / 116.0);
-}
-float lab_finv(float t) {
-    float t3 = t * t * t;
-    return t3 > 0.008856 ? t3 : (t - 16.0 / 116.0) / 7.787;
-}
-float3 linear_to_lab(float3 rgb, bool hdr) {
-    float3 xyz = rgb_to_xyz(rgb, hdr);
-    float fx = lab_f(xyz.x / 0.95047);
-    float fy = lab_f(xyz.y);
-    float fz = lab_f(xyz.z / 1.08883);
-    return float3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
-}
-float3 lab_to_linear(float L, float a, float b, bool hdr) {
-    float fy = (L + 16.0) / 116.0;
-    float fx = fy + a / 500.0;
-    float fz = fy - b / 200.0;
-    float3 xyz = float3(0.95047 * lab_finv(fx), lab_finv(fy), 1.08883 * lab_finv(fz));
-    return xyz_to_rgb(xyz, hdr);
 }
 // Area-filter fetch: bilinear when upscaling/1:1, exact texel-coverage box
 // integral when downscaling (e.g. 3840x2160 HUD plane over 1440p/1080p) so thin UI text never shimmers.
@@ -178,21 +132,20 @@ float4 texel(Corner c) : SV_Target {
         col.a = alpha;
         return col;
     }
-    if (yellow_cut > 0.0 || perceptual_cut > 0.0) {
+    bool temperature = temp_gain_r != 1.0 || temp_gain_g != 1.0 || temp_gain_b != 1.0;
+    if (yellow_cut > 0.0 || temperature) {
         bool hdr = (flags & 1u) != 0u;
         float3 rgb = hdr ? pq_to_linear(col.rgb) : srgb_to_linear(col.rgb);
         float peak = hdr ? 10000.0 : 1.0;
         bool changed = false;
-        // Method A (RGB blue lift). Only the excess red and green share over blue is
-        // the cast. Per 100% the lift stops at 30% of blue's own light (60% at 200%).
+        // Yellow filter (RGB method): only the excess red and green share over blue
+        // is the cast. Per 100% the lift stops at 30% of blue's own light (60% at
+        // 200%). Out-of-range blue is pulled toward the neutral colour of the same
+        // linear luminance, so highlights are not clipped darker.
         if (yellow_cut > 0.0) {
             float lift = yellow_cut * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
             if (lift > 0.0) {
-                // Take the added luminance (BT.2020 or BT.709 blue) back out.
                 rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
-                // Gamut guard: if the blue lift overshoots the output range (especially
-                // at 125..200%), pull chroma toward the neutral colour of the same
-                // linear luminance. Both ends have this Y, so brightness is preserved.
                 float3 w = hdr ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722);
                 float luminance = dot(rgb, w);
                 float top = max(rgb.r, max(rgb.g, rgb.b));
@@ -203,32 +156,11 @@ float4 texel(Corner c) : SV_Target {
                 changed = true;
             }
         }
-        // Method B (perceptual): CIE L* is held fixed; only the yellow-blue axis b*
-        // moves toward zero (100%) or past zero to cool (200%). Out-of-gamut results
-        // are pulled toward the same-L* neutral, which keeps Y constant.
-        if (perceptual_cut > 0.0) {
-            float3 n = rgb / peak;
-            float3 lab = linear_to_lab(n, hdr);
-            if (lab.z > 0.0) {
-                float keep_b = lab.z * (1.0 - perceptual_cut);
-                float3 o = lab_to_linear(lab.x, lab.y, keep_b, hdr);
-                if (min(o.r, min(o.g, o.b)) < 0.0 || max(o.r, max(o.g, o.b)) > 1.0) {
-                    float lo = 0.0;
-                    float hi = 1.0;
-                    for (int i = 0; i < 10; ++i) {
-                        float mid = (lo + hi) * 0.5;
-                        float3 t = lab_to_linear(lab.x, lab.y * mid, keep_b * mid, hdr);
-                        if (min(t.r, min(t.g, t.b)) < 0.0 || max(t.r, max(t.g, t.b)) > 1.0) {
-                            hi = mid;
-                        } else {
-                            lo = mid;
-                        }
-                    }
-                    o = lab_to_linear(lab.x, lab.y * lo, keep_b * lo, hdr);
-                }
-                rgb = saturate(o) * peak;
-                changed = true;
-            }
+        // Pure colour temperature (white balance): per-channel gains that map the
+        // game's 4600 K warm grade to the chosen target white point (4600 K = 1,1,1).
+        if (temperature) {
+            rgb *= float3(temp_gain_r, temp_gain_g, temp_gain_b);
+            changed = true;
         }
         if (changed) {
             col.rgb = hdr ? linear_to_pq(rgb) : linear_to_srgb(rgb);
@@ -280,26 +212,83 @@ pub fn color_filter_percent() -> u32 {
     COLOR_FILTER.load(Ordering::Relaxed)
 }
 
-/// Which method the colour filter strength drives. Only one is active at a time.
-pub const COLOR_FILTER_RGB: u32 = 0;
-pub const COLOR_FILTER_PERCEPTUAL: u32 = 1;
-static COLOR_FILTER_METHOD: AtomicU32 = AtomicU32::new(COLOR_FILTER_RGB);
+/// The game's own colour grade is warm, about 4600 K. This setting picks the
+/// white-balance target: 4600 K leaves the picture untouched, higher cools it.
+pub const COLOUR_TEMPERATURE_DEFAULT: u32 = 4600;
+pub const COLOUR_TEMPERATURE_MIN: u32 = 4600;
+pub const COLOUR_TEMPERATURE_MAX: u32 = 10000;
+static COLOUR_TEMPERATURE: AtomicU32 = AtomicU32::new(COLOUR_TEMPERATURE_DEFAULT);
 
-/// Picks the live colour filter method: [`COLOR_FILTER_RGB`] (blue lift) or
-/// [`COLOR_FILTER_PERCEPTUAL`] (CIE L*-locked yellow-blue axis).
-pub fn ask_color_filter_method(method: u32) {
-    COLOR_FILTER_METHOD.store(if method == COLOR_FILTER_PERCEPTUAL { COLOR_FILTER_PERCEPTUAL } else { COLOR_FILTER_RGB }, Ordering::Relaxed);
+/// Sets the live colour-temperature target in Kelvin (clamped to `4600..=10000`;
+/// 4600 K is the untouched game look).
+pub fn ask_colour_temperature(kelvin: f64) {
+    let clamped = if kelvin.is_finite() {
+        kelvin.clamp(COLOUR_TEMPERATURE_MIN as f64, COLOUR_TEMPERATURE_MAX as f64).round() as u32
+    } else {
+        COLOUR_TEMPERATURE_DEFAULT
+    };
+    COLOUR_TEMPERATURE.store(clamped, Ordering::Relaxed);
 }
 
-/// Current colour filter method.
-pub fn color_filter_method() -> u32 {
-    COLOR_FILTER_METHOD.load(Ordering::Relaxed)
+/// Current colour-temperature target in Kelvin.
+pub fn colour_temperature() -> u32 {
+    COLOUR_TEMPERATURE.load(Ordering::Relaxed)
+}
+
+/// Daylight-locus (D-series) white point of a colour temperature in Kelvin.
+fn daylight_xy(kelvin: f32) -> (f32, f32) {
+    let t = kelvin.clamp(4000.0, 25000.0);
+    let x = if t <= 7000.0 {
+        -4.6070e9 / (t * t * t) + 2.9678e6 / (t * t) + 0.09911e3 / t + 0.244063
+    } else {
+        -2.0064e9 / (t * t * t) + 1.9018e6 / (t * t) + 0.24748e3 / t + 0.237040
+    };
+    let y = -3.000 * x * x + 2.870 * x - 0.275;
+    (x, y)
+}
+
+/// Linear-RGB coordinates of a colour temperature's white point, luminance 1,
+/// in the same Rec.709 (SDR) or Rec.2020 (HDR) primaries the shader uses.
+fn daylight_rgb(kelvin: f32, hdr: bool) -> [f32; 3] {
+    let (x, y) = daylight_xy(kelvin);
+    let xyz = [x / y, 1.0, (1.0 - x - y) / y];
+    let inverse = if hdr {
+        [
+            [1.7166511880, -0.3556707838, -0.2533662814],
+            [-0.6666843518, 1.6164812366, 0.0157685458],
+            [0.0176398574, -0.0427706133, 0.9421031212],
+        ]
+    } else {
+        [
+            [3.2404542, -1.5371385, -0.4985314],
+            [-0.9692660, 1.8760108, 0.0415560],
+            [0.0556434, -0.2040259, 1.0572252],
+        ]
+    };
+    let mut rgb = [0.0f32; 3];
+    for (row, out) in inverse.iter().zip(rgb.iter_mut()) {
+        *out = row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2];
+    }
+    rgb
+}
+
+/// Linear-RGB channel gains of a pure white-balance shift from the game's 4600 K
+/// grade to `kelvin` (4600..=10000). At 4600 K the gains are exactly 1.
+pub fn temperature_gains(kelvin: u32, hdr: bool) -> [f32; 3] {
+    if kelvin <= COLOUR_TEMPERATURE_DEFAULT {
+        return [1.0, 1.0, 1.0];
+    }
+    let source = daylight_rgb(COLOUR_TEMPERATURE_DEFAULT as f32, hdr);
+    let target = daylight_rgb(kelvin.min(COLOUR_TEMPERATURE_MAX) as f32, hdr);
+    [target[0] / source[0], target[1] / source[1], target[2] / source[2]]
 }
 
 /// Whether the scene has to be drawn through [`record`], not copied, because
-/// its colours change: exposure or the colour filter.
+/// its colours change: exposure, yellow filter or colour temperature.
 pub(crate) fn adjusts_scene() -> bool {
-    exposure_active() || color_filter_percent() != 0
+    exposure_active()
+        || color_filter_percent() != 0
+        || colour_temperature() != COLOUR_TEMPERATURE_DEFAULT
 }
 
 /// Status string for the F10 settings menu.
@@ -319,7 +308,7 @@ pub fn exposure_status() -> String {
 const VIEWS: u32 = 64;
 
 /// The 32-bit values of the shader's `Params`.
-const CONSTANTS: usize = 6;
+const CONSTANTS: usize = 8;
 
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not
@@ -620,7 +609,7 @@ pub(crate) fn record(
 struct Colours {
     exposure_mul: f32,
     yellow_cut: f32,
-    perceptual_cut: f32,
+    temp_gain: [f32; 3],
     hdr: bool,
 }
 
@@ -628,14 +617,12 @@ impl Colours {
     /// The settings' changes to the scene; none to the interface over it (`blend`).
     fn asked(blend: bool, hdr: bool) -> Colours {
         if blend {
-            return Colours { exposure_mul: 1.0, yellow_cut: 0.0, perceptual_cut: 0.0, hdr };
+            return Colours { exposure_mul: 1.0, yellow_cut: 0.0, temp_gain: [1.0; 3], hdr };
         }
-        let strength = color_filter_percent() as f32 / 100.0;
-        let perceptual = color_filter_method() == COLOR_FILTER_PERCEPTUAL;
         Colours {
             exposure_mul: exposure_ev().exp2(),
-            yellow_cut: if perceptual { 0.0 } else { strength },
-            perceptual_cut: if perceptual { strength } else { 0.0 },
+            yellow_cut: color_filter_percent() as f32 / 100.0,
+            temp_gain: temperature_gains(colour_temperature(), hdr),
             hdr,
         }
     }
@@ -674,7 +661,7 @@ fn draw(
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let Colours { exposure_mul, yellow_cut, perceptual_cut, hdr } = colours;
+        let Colours { exposure_mul, yellow_cut, temp_gain, hdr } = colours;
         let paper_white = crate::hdr::paper_white();
         let flags: u32 = if hdr && blend {
             2
@@ -705,7 +692,9 @@ fn draw(
             flags,
             bar_u_scale.to_bits(),
             yellow_cut.to_bits(),
-            perceptual_cut.to_bits(),
+            temp_gain[0].to_bits(),
+            temp_gain[1].to_bits(),
+            temp_gain[2].to_bits(),
         ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         if !blend && window_viewport.is_some() {
@@ -895,22 +884,44 @@ mod tests {
     }
 
     #[test]
-    fn the_colour_filter_method_selects_exactly_one_path() {
-        ask_color_filter(150.0);
-        ask_color_filter_method(COLOR_FILTER_RGB);
-        let rgb = Colours::asked(false, false);
-        assert_eq!((rgb.yellow_cut, rgb.perceptual_cut), (1.5, 0.0));
-        ask_color_filter_method(COLOR_FILTER_PERCEPTUAL);
-        let perceptual = Colours::asked(false, false);
-        assert_eq!((perceptual.yellow_cut, perceptual.perceptual_cut), (0.0, 1.5));
-        let hdr = Colours::asked(false, true);
-        assert_eq!((hdr.yellow_cut, hdr.perceptual_cut), (0.0, 1.5));
-        ask_color_filter_method(99);
-        assert_eq!(color_filter_method(), COLOR_FILTER_RGB, "unknown methods fall back to RGB");
-        let ui = Colours::asked(true, false);
-        assert_eq!((ui.yellow_cut, ui.perceptual_cut), (0.0, 0.0), "the interface keeps its colours");
+    fn the_colour_temperature_is_a_white_balance_gain_from_4600k() {
+        assert_eq!(colour_temperature(), COLOUR_TEMPERATURE_DEFAULT);
+        assert_eq!(temperature_gains(4600, false), [1.0, 1.0, 1.0]);
+        for (asked, got) in [(4600.0, 4600), (6500.0, 6500), (10000.0, 10000), (12000.0, 10000), (3000.0, 4600), (f64::NAN, 4600)] {
+            ask_colour_temperature(asked);
+            assert_eq!(colour_temperature(), got, "{asked}");
+        }
+        ask_colour_temperature(4600.0);
+        assert!(!adjusts_scene());
+        ask_colour_temperature(6500.0);
+        assert!(adjusts_scene());
+        let gains = temperature_gains(6500, false);
+        // 4600 K -> 6500 K (D65): less red, a touch more green, much more blue.
+        assert!((gains[0] - 0.801).abs() < 0.01, "{gains:?}");
+        assert!((gains[1] - 1.038).abs() < 0.01, "{gains:?}");
+        assert!((gains[2] - 1.575).abs() < 0.02, "{gains:?}");
+        // The 4600 K white has luminance 1; after the gains the 6500 K white also has luminance 1.
+        let source = daylight_rgb(4600.0, false);
+        let target = daylight_rgb(6500.0, false);
+        let before = 0.2126 * source[0] + 0.7152 * source[1] + 0.0722 * source[2];
+        let after = 0.2126 * source[0] * gains[0] + 0.7152 * source[1] * gains[1] + 0.0722 * source[2] * gains[2];
+        assert!((before - 1.0).abs() < 1e-4, "{before}");
+        assert!((after - 1.0).abs() < 1e-4, "{after}");
+        assert!((target[2] - source[2] * gains[2]).abs() < 1e-6);
+        // HDR uses Rec.2020 weights; still a white-balance gain from 4600 K.
+        let hdr = temperature_gains(6500, true);
+        assert!(hdr[2] > 1.4 && hdr[0] < 0.95, "{hdr:?}");
+        let source_hdr = daylight_rgb(4600.0, true);
+        let lum_hdr = 0.2627 * source_hdr[0] * hdr[0] + 0.6780 * source_hdr[1] * hdr[1] + 0.0593 * source_hdr[2] * hdr[2];
+        assert!((lum_hdr - 1.0).abs() < 1e-4, "{lum_hdr}");
+        // Colours::asked applies the gains, and the strength stays a separate yellow filter.
+        ask_color_filter(100.0);
+        let both = Colours::asked(false, false);
+        assert_eq!(both.yellow_cut, 1.0);
+        assert_eq!(both.temp_gain, gains);
+        assert_eq!(Colours::asked(true, false).temp_gain, [1.0; 3], "the interface keeps its colours");
         ask_color_filter(0.0);
-        ask_color_filter_method(COLOR_FILTER_RGB);
+        ask_colour_temperature(4600.0);
         assert!(!adjusts_scene());
     }
 
