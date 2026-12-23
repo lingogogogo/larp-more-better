@@ -6,10 +6,12 @@
 
 - 仓库：https://github.com/lingogogogo/larp-more-better
 - 分支：`preview/v0.8.1-custom`
-- 最终提交：`c724cb775e619949af029aa9637b80e872522ce5`（`c724cb7 feat(colour): independent colour temperature; RGB-only yellow filter`）
+- 代码提交：`c724cb775e619949af029aa9637b80e872522ce5`（`c724cb7 feat(colour): independent colour temperature; RGB-only yellow filter`）
+- Tag 目标 / 最终提交：`fc2e1de50f2b0c3bb090d22f565adee2b4786b94`（`fc2e1de docs: add comprehensive custom.5 changelog`）
+- 标签：`v0.8.1-custom.5`（annotated）；GitHub prerelease：https://github.com/lingogogogo/larp-more-better/releases/tag/v0.8.1-custom.5
 - 上一版 custom.4：`dca61ddf8f76d4ac18a80d03f6d435b79f5b6520`（tag `v0.8.1-custom.4`）
 - 相对 custom.4 新增 **43 个提交**：37 个上游 PR（cherry-pick 原始提交，共 37 个提交）+ 6 个本地提交
-- 已推送到 fork：`dca61dd..c724cb7  preview/v0.8.1-custom -> preview/v0.8.1-custom`
+- 已推送到 fork `lingogogogo/larp-more-better`：分支 `preview/v0.8.1-custom`（dca61dd..fc2e1de）与标签 `v0.8.1-custom.5`
 - 安装目录：`D:\GTA6\LMB-v0.8.1-custom.5`（由 custom.4 整目录复制后覆盖三件套；`D:\GTA6\LMB-v0.8.1-custom.4` 保留为旧版回退）
 - 旧备份 custom.3 已删除；其 `data` 完整备份在 `D:\GTA6\LMB-v0.8.1-custom.3-存档备份\data`（557 文件 / 105 MB，含 saves、7 个 saves-backup-v1-*、save-backups、achievements 等）
 - DLSS 5：仍搁置。本版不含 02:46 试过的 DLSS 5 实时开关 WIP（已回退）；用户自备模型仍在 `bin/dlssnr/fp8/nvngx_dlssnr.dll`，`lmb.toml` 中 `dlss_nr = false`
@@ -138,7 +140,9 @@
 - 元数据：`bin/BUILD.txt`（version=0.8.1-custom.5，commit=c724cb775e619949af029aa9637b80e872522ce5，working_tree=clean，build_date=2026-12-23T13:36:00Z，43 commits 说明）、`SELF-USE-BUILD.txt`、`README-CUSTOM.txt`、`bin/SHA256SUMS.txt`（39 行，`sha256sum -c` 39/39 OK，不含用户自备 DLSS 模型）。
 - 构建耗时：v3 1m44s、znver5 1m44s、launcher 20.18s。暂存 `F:\DSH\port_work\staging-custom5\`。
 - 中间构建（19:59 / 20:08 / 21:12 / 21:23）已被最终版覆盖；`D:\GTA6\LMB-v0.8.1-custom.4` 保留为旧构建回退。
-- 仓库：未打 custom.5 tag / 未建 release；分支 `preview/v0.8.1-custom` 已推送到 `fork`（`lingogogogo/larp-more-better`）`dca61dd..c724cb7`。
+- Release（prerelease）：https://github.com/lingogogogo/larp-more-better/releases/tag/v0.8.1-custom.5
+  - `LarpMoreBetter-0.8.1-custom.5.zip`（222,096,580 B，SHA-256 `8cd86e8cf7ce34d13e360afe3c9e2afaea0f66af3b66a28016390428dbc215b4`）
+  - `LarpMoreBetter-0.8.1-custom.5.SHA256SUMS.txt`（SHA-256 `611f56feee41ceb6c3fe8b6181d789ff16c237d4a0da6d28b5add1e6216b3634`）
 
 七、未合并 / 跳过的上游 PR
 ----------------------------------------------------------------
