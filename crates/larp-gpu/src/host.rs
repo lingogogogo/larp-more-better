@@ -24539,7 +24539,7 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
+        let hwnd = match crate::titlewindow::find() {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
@@ -24782,33 +24782,10 @@ fn a_lost_window_and_deferred_resizes_reach_the_real_writer_only_while_the_cap_i
     }
 }
 
-/// A visible top-level window of this process: the one the title made, if
-/// it made one.
 /// Whether `hwnd` still names a window (`IsWindow`).
 fn window_alive(hwnd: HWND) -> bool {
     // SAFETY: `IsWindow` takes any handle and only asks whether it is a window.
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
-}
-
-fn title_window() -> Option<HWND> {
-    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
-        let mut process = 0;
-        // SAFETY: a window handle from the enumeration; `found` is ours.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut process));
-            if process == windows::Win32::System::Threading::GetCurrentProcessId()
-                && IsWindowVisible(hwnd).as_bool()
-            {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return false.into();
-            }
-        }
-        true.into()
-    }
-    let mut found: Option<HWND> = None;
-    // SAFETY: the callback only writes `found`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
-    found
 }
 
 /// The window the swap chain shows the picture in; 0 before there is one.
