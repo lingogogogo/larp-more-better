@@ -482,6 +482,8 @@ pub fn setting(id: SettingId) -> &'static SettingDef {
 pub enum SearchHit {
     Setting(&'static SettingDef),
     RawBlock(&'static RawBlockDef),
+    /// A key / mouse binding row, offered only on launcher surfaces.
+    Binding(&'static crate::keybinds::BindDef),
 }
 
 impl SearchHit {
@@ -489,6 +491,7 @@ impl SearchHit {
         match self {
             Self::Setting(def) => def.key,
             Self::RawBlock(def) => def.key,
+            Self::Binding(def) => def.key,
         }
     }
 
@@ -496,6 +499,7 @@ impl SearchHit {
         match self {
             Self::Setting(def) => def.label,
             Self::RawBlock(def) => def.label,
+            Self::Binding(def) => def.label,
         }
     }
 
@@ -503,6 +507,7 @@ impl SearchHit {
         match self {
             Self::Setting(def) => def.tier,
             Self::RawBlock(_) => Tier::RawBlock,
+            Self::Binding(_) => Tier::Standard,
         }
     }
 }
@@ -522,14 +527,20 @@ pub fn search_settings(query: &str, include_raw: bool, surface: SurfaceFilter) -
         .iter()
         .filter(|_| include_raw)
         .map(SearchHit::RawBlock);
+    let bindings = crate::keybinds::BINDINGS
+        .iter()
+        .filter(|_| surface == SurfaceFilter::Launcher)
+        .map(SearchHit::Binding);
     standard
         .chain(raw)
+        .chain(bindings)
         .filter(|hit| {
             let searchable = match hit {
                 SearchHit::Setting(def) => {
                     format!("{:?} {} {} {}", def.id, def.key, def.label, def.section)
                 }
                 SearchHit::RawBlock(def) => format!("{} {} raw_block", def.key, def.label),
+                SearchHit::Binding(def) => crate::keybinds::search_text(def),
             }
             .replace(['_', '-'], " ")
             .to_lowercase();

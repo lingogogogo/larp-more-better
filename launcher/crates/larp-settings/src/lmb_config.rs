@@ -1230,29 +1230,21 @@ impl LmbConfig {
         if canonical.is_empty() {
             return;
         }
-        let shadowing: &[&str] = match canonical.as_str() {
-            "sprint" => &["a"],
-            "jump" => &["x"],
-            "reload" => &["b"],
-            "enter_vehicle" => &["y"],
-            "weapon_wheel" => &["lb"],
-            "cover" => &["rb"],
-            "crouch" => &["ls", "walkrunsprint"],
-            "look_behind" => &["rs"],
-            "partial_trigger" => &["halftrigger"],
-            _ => &[],
-        };
-        if !shadowing.is_empty() {
-            self.controls
-                .bindings
-                .retain(|k, _| !shadowing.iter().any(|alias| k.eq_ignore_ascii_case(alias)));
-        }
-        let value = keys.trim();
-        if value.is_empty() {
-            self.controls.bindings.remove(&canonical);
-        } else {
-            self.controls.bindings.insert(canonical, value.into());
-        }
+        let aliases: &[&str] = larp_settings_core::keybinds::find(&canonical)
+            .map(|def| def.aliases)
+            .unwrap_or(&[]);
+        self.controls.bindings.retain(|k, _| {
+            !(k.eq_ignore_ascii_case(&canonical)
+                || aliases.iter().any(|alias| k.eq_ignore_ascii_case(alias)))
+        });
+        let value = keys
+            .split(',')
+            .map(|part| part.trim().to_ascii_uppercase())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let value = if value.is_empty() { "none".to_owned() } else { value };
+        self.controls.bindings.insert(canonical, value);
         self.controls.preset = "custom".into();
         self.controls.bindings_rev = self.controls.bindings_rev.max(CONTROLS_BINDINGS_REV);
     }

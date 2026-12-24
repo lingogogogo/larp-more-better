@@ -23,6 +23,7 @@ use crate::settings::{
 };
 use crate::telemetry::{FrameSample, PerfStatus, SPARK_FRAMES, Telemetry};
 use crate::truth::{Feature, PipelineBase, Truth};
+use larp_settings_core::keybinds::BINDINGS;
 
 pub const HINT_SECONDS: f64 = 4.0;
 pub const UNDO_SECONDS: f64 = 5.0;
@@ -314,6 +315,15 @@ fn check_spec(spec: OutputSpec) -> Result<(), PacketError> {
     Ok(())
 }
 
+pub const KEYBIND_COUNT: usize = BINDINGS.len();
+
+#[derive(Clone, Copy)]
+struct KeybindsState {
+    focus: usize,
+    capture: bool,
+    values: [Line<48>; KEYBIND_COUNT],
+}
+
 #[derive(Clone)]
 pub struct OverlayShell {
     settings: Settings,
@@ -371,6 +381,7 @@ pub struct OverlayShell {
     ach_filter: AchievementFilter,
     ach_scroll_px: f32,
     ach_scroll_manual: bool,
+    keybinds: Option<KeybindsState>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,6 +450,7 @@ impl OverlayShell {
             ach_filter: AchievementFilter::All,
             ach_scroll_px: 0.0,
             ach_scroll_manual: false,
+            keybinds: None,
         }
     }
 
@@ -665,7 +677,26 @@ impl OverlayShell {
             sheet_open: self.sheet_open,
             pause: self.pause,
             searching: self.typing,
+            capturing: self.keybinds.is_some_and(|kb| kb.capture),
+            keybinds_open: self.keybinds.is_some(),
         }
+    }
+
+    fn open_keybinds(&mut self, host: &dyn OverlayHost) {
+        let mut values = [Line::new(); KEYBIND_COUNT];
+        for (i, def) in BINDINGS.iter().enumerate() {
+            values[i] = host
+                .key_binding(def.key)
+                .unwrap_or_else(|| Line::format(format_args!("{}", def.default)));
+        }
+        self.keybinds = Some(KeybindsState {
+            focus: 0,
+            capture: false,
+            values,
+        });
+        self.typing = false;
+        self.found = None;
+        self.exit_confirm = None;
     }
 
     pub fn accepts_pointer(&self, kind: InputKind) -> bool {
@@ -803,6 +834,7 @@ impl OverlayShell {
     }
 
     fn close_sheet(&mut self, t: f64) {
+        self.keybinds = None;
         if !self.sheet_open {
             return;
         }
@@ -1250,6 +1282,12 @@ impl OverlayShell {
     }
 
     fn step(&mut self, id: SettingId, delta: i32, wrap: bool, t: f64, host: &mut dyn OverlayHost) {
+        if id == SettingId::KeyBindings {
+            if delta > 0 {
+                self.open_keybinds(host);
+            }
+            return;
+        }
         if self.is_locked(id) || row_disabled_reason(&self.settings, id).is_some() {
             return;
         }
@@ -1324,6 +1362,74 @@ impl OverlayShell {
     }
 
     fn apply(&mut self, action: Action, t: f64, host: &mut dyn OverlayHost) {
+        if let Some(mut kb) = self.keybinds {
+            match action {
+                Action::CaptureKey(vk) if kb.capture => {
+                    let def = &BINDINGS[kb.focus];
+                    let ok = match host.set_key_binding(def.key, u16::from(vk)) {
+                        Ok(text) => {
+                            if let Some(text) = text {
+                                kb.values[kb.focus] = text;
+                            }
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                    kb.capture = false;
+                    self.keybinds = Some(kb);
+                    if ok {
+                        self.notify(ToastKind::SettingSaved(SettingId::KeyBindings, When::Now), 1.5, t, host);
+                    } else {
+                        self.notify(ToastKind::SaveFailed(SettingId::KeyBindings), FAILED_SECONDS, t, host);
+                    }
+                    return;
+                }
+                Action::CancelCapture => {
+                    kb.capture = false;
+                    self.keybinds = Some(kb);
+                    return;
+                }
+                Action::Back => {
+                    if kb.capture {
+                        kb.capture = false;
+                        self.keybinds = Some(kb);
+                    } else {
+                        self.keybinds = None;
+                    }
+                    return;
+                }
+                Action::ToggleSheet => {
+                    self.keybinds = None;
+                    self.close_sheet(t);
+                    return;
+                }
+                Action::ClearBinding if !kb.capture => {
+                    let def = &BINDINGS[kb.focus];
+                    if let Ok(text) = host.clear_key_binding(def.key) {
+                        kb.values[kb.focus] = text.unwrap_or_else(|| Line::format(format_args!("None")));
+                        self.keybinds = Some(kb);
+                        self.notify(ToastKind::SettingSaved(SettingId::KeyBindings, When::Now), 1.5, t, host);
+                    }
+                    return;
+                }
+                Action::Activate if !kb.capture => {
+                    kb.capture = true;
+                    self.keybinds = Some(kb);
+                    return;
+                }
+                Action::Nav(Dir::Up) if !kb.capture => {
+                    kb.focus = (kb.focus + KEYBIND_COUNT - 1) % KEYBIND_COUNT;
+                    self.keybinds = Some(kb);
+                    return;
+                }
+                Action::Nav(Dir::Down) if !kb.capture => {
+                    kb.focus = (kb.focus + 1) % KEYBIND_COUNT;
+                    self.keybinds = Some(kb);
+                    return;
+                }
+                _ => return,
+            }
+        }
         if let Some(choice) = self.exit_confirm {
             match action {
                 Action::ToggleSheet => self.close_sheet(t),
@@ -1430,6 +1536,7 @@ impl OverlayShell {
                 self.set_view_mode(next, t);
             }
             Action::Click { x, y, displayed } => self.click(x, y, displayed, t, host),
+            Action::CaptureKey(_) | Action::CancelCapture | Action::ClearBinding => {}
         }
     }
 
@@ -1711,6 +1818,12 @@ impl OverlayShell {
             ach_scroll_manual: self.ach_scroll_manual,
             ach_toast: self.ach_toast.current,
             ach_toast_level: if self.prewarm_only { 0.0 } else { self.ach_toast.level(t) },
+            keybinds_open: self.keybinds.is_some(),
+            keybinds_focus: self.keybinds.map_or(0, |kb| kb.focus),
+            keybinds_capture: self.keybinds.is_some_and(|kb| kb.capture),
+            keybinds_values: self
+                .keybinds
+                .map_or([Line::new(); KEYBIND_COUNT], |kb| kb.values),
             footer_slot_base: self.footer_slot_base(),
         }
     }

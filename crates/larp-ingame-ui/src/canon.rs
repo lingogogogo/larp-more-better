@@ -172,6 +172,8 @@ pub(crate) const fn of(id: SettingId) -> Option<&'static Canon> {
         SettingId::RawManualMipBias => Some(&Canon { section: "raw_block", key: "manual_mip_bias", tokens: &["", "-2", "-1", "-0.5", "0", "0.5", "1"] }),
         SettingId::MotionBlurScale => Some(&Canon { section: "graphics", key: "motion_blur_scale", tokens: &["0.25", "0.5", "0.75", "1", "1.5", "2"] }),
         SettingId::CableAa => Some(&Canon { section: "graphics", key: "cable_aa", tokens: &["off", "on"] }),
+        SettingId::ColorFilter => Some(&Canon { section: "graphics", key: "color_filter", tokens: &["0%", "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%"] }),
+        SettingId::ColourTemperature => Some(&Canon { section: "graphics", key: "color_temperature", tokens: &["4600K", "5000K", "5500K", "6000K", "6500K", "7000K", "7500K", "8000K", "9000K", "10000K"] }),
         SettingId::RrRaw => Some(&Canon { section: "graphics", key: "rr_raw", tokens: &["off", "on"] }),
         SettingId::GraphicsPreset => Some(&Canon { section: "meta", key: "profile", tokens: &["custom", "ps5_pro", "series_x", "series_s", "low_spec_8gb", "high_end_pc", "", "", "", ""] }),
         _ => None,
@@ -188,12 +190,13 @@ mod tests {
     use crate::settings::{PRESET_CHOICES, Rows, SettingId, Tab, When};
 
     const NOT_A_ROW_OF_ITS_OWN: [(&str, &str); 0] = [];
-    const ROWS_OUTSIDE_LMB_CANON: [SettingId; 5] = [
+    const ROWS_OUTSIDE_LMB_CANON: [SettingId; 6] = [
         SettingId::LookSensitivity,
         SettingId::InvertY,
         SettingId::WheelInvert,
         SettingId::VehicleAutoCenter,
         SettingId::RawTweaks,
+        SettingId::KeyBindings,
     ];
 
     fn takes(when: Core) -> When {
@@ -335,6 +338,7 @@ mod tests {
         let tier = |hit: &SearchHit| match hit {
             SearchHit::Setting(def) => def.tier,
             SearchHit::RawBlock(_) => Tier::RawBlock,
+            SearchHit::Binding(_) => Tier::Standard,
         };
         for wanted in [Tier::Standard, Tier::Experimental, Tier::RawBlock] {
             assert!(hits.iter().any(|hit| tier(hit) == wanted), "{wanted:?}");
@@ -344,6 +348,7 @@ mod tests {
             let (section, key) = match hit {
                 SearchHit::Setting(def) => (def.section, def.key),
                 SearchHit::RawBlock(raw) => ("raw_block", raw.key),
+                SearchHit::Binding(def) => ("controls.bindings", def.key),
             };
             if NOT_A_ROW_OF_ITS_OWN.contains(&(section, key)) {
                 continue;

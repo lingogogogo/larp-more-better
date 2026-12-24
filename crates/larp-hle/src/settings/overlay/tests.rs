@@ -53,6 +53,8 @@ fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
     for id in SettingId::ALL
         .into_iter()
         .filter(|id| id.game_key().is_some())
+        // Colour Filter / Colour Temperature are simple-mode sliders (not advanced game rows).
+        .filter(|id| !matches!(id, SettingId::ColorFilter | SettingId::ColourTemperature))
     {
         let Link::Opt { key, picks } = link(id) else {
             panic!("{id:?} must use the existing game option");
@@ -89,7 +91,7 @@ fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
         }
         count += 1;
     }
-    assert_eq!(count, 28);
+    assert_eq!(count, 27);
 
     let path = scratch("full-hdr-range").join("settings.ini");
     let mut state = fresh(path.clone());

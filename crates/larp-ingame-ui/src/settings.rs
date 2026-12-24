@@ -284,9 +284,10 @@ pub enum SettingId {
     HdrRenodxUpgrade,
     MotionBlurScale,
     CableAa,
+    KeyBindings,
 }
 
-pub const SETTING_COUNT: usize = 206;
+pub const SETTING_COUNT: usize = 207;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [
@@ -496,6 +497,7 @@ impl SettingId {
         SettingId::HdrRenodxUpgrade,
         SettingId::MotionBlurScale,
         SettingId::CableAa,
+        SettingId::KeyBindings,
     ];
 
     pub const fn index(self) -> usize {
@@ -914,9 +916,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         advanced: false,
         when: When::Now,
         control: Control::Slider,
-        options: &game_choices::<{ game_def(SettingId::ColorFilter).choices.len() + 1 }>(
-            SettingId::ColorFilter,
-        ),
+        options: &["0%", "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%"],
         default: 0,
         blurb: [
             "Reduces the yellow cast in the picture.",
@@ -930,9 +930,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         advanced: false,
         when: When::Now,
         control: Control::Slider,
-        options: &game_choices::<{ game_def(SettingId::ColourTemperature).choices.len() + 1 }>(
-            SettingId::ColourTemperature,
-        ),
+        options: &["4600K", "5000K", "5500K", "6000K", "6500K", "7000K", "7500K", "8000K", "9000K", "10000K"],
         default: 0,
         blurb: [
             "White-balance target for the game's warm 4600K grade.",
@@ -3047,6 +3045,20 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
             "Changes apply straight away.",
         ],
     },
+    SettingSpec {
+        id: SettingId::KeyBindings,
+        label: "Key bindings",
+        home: Tab::Controls,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["Open"],
+        default: 0,
+        blurb: [
+            "View and change every keyboard and mouse binding.",
+            "Enter: rebind · Backspace: clear · Esc: cancel.",
+        ],
+    },
 ];
 
 /// Returns `Some(reason)` when a row does not apply to the currently active upscaler
@@ -3286,6 +3298,7 @@ impl Rows {
                 hits.iter().any(|hit| match hit {
                     SearchHit::Setting(def) => def.section == canon.section && def.key == canon.key,
                     SearchHit::RawBlock(def) => canon.section == "raw_block" && def.key == canon.key,
+                    SearchHit::Binding(_) => false,
                 })
             })
         };
