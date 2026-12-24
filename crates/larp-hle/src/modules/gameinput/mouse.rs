@@ -603,6 +603,10 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "flight_gear",
         aliases: &[],
     },
+    ControlMeta {
+        key: "flight_look",
+        aliases: &["plane_look_key"],
+    },
 ];
 
 /// The keys that fly an aircraft from the pilot's seat (`flight_*`,
@@ -620,6 +624,7 @@ struct FlightBinds {
     roll_right: Vec<u8>,
     fire: Vec<u8>,
     gear: Vec<u8>,
+    look: Vec<u8>,
 }
 
 impl FlightBinds {
@@ -635,6 +640,7 @@ impl FlightBinds {
             &self.roll_right,
             &self.fire,
             &self.gear,
+            &self.look,
         ]
         .into_iter()
         .flatten()
@@ -1234,6 +1240,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             roll_right: optional_keys(&["flight_roll_right", "flightrollright"]),
             fire: optional_keys(&["flight_fire", "flightfire"]),
             gear: optional_keys(&["flight_gear", "flightgear"]),
+            look: optional_keys(&["flight_look", "plane_look_key", "flightlook"]),
         },
     }
 }
@@ -1622,7 +1629,7 @@ fn merge_bindings_and_controls(
         .or_else(|| controls_entries.get("preset"))
         .and_then(|v| Profile::parse(v));
     let explicit_builtin_profile =
-        named_profile.is_some_and(|p| matches!(p, Profile::Modern | Profile::Vodka | Profile::Classic));
+        named_profile.is_some_and(|p| matches!(p, Profile::Modern | Profile::Vodka | Profile::Classic | Profile::Legacy));
 
     let mut merged = bindings_entries.clone();
     if explicit_builtin_profile || !inherits_bindings {
@@ -1895,7 +1902,7 @@ fn parse_lmb_controls_doc(
     let explicit_builtin = lmb_controls
         .get("profile")
         .and_then(|v| Profile::parse(v))
-        .is_some_and(|p| matches!(p, Profile::Modern | Profile::Vodka | Profile::Classic));
+        .is_some_and(|p| matches!(p, Profile::Modern | Profile::Vodka | Profile::Classic | Profile::Legacy));
     let has_clean_bindings_rev =
         doc.get_i64("controls", "bindings_rev").unwrap_or(0) >= LMB_CONTROLS_BINDINGS_REV;
     if explicit_builtin && !has_clean_bindings_rev {
@@ -2172,8 +2179,13 @@ fn store() -> &'static Mutex<LiveStore> {
             .clamp(0.1, 0.95);
         let flight_mouse = custom
             .get("flight_mouse")
-            .map(|v| on_off(v))
-            .unwrap_or_else(|| std::env::var("LARP_FLIGHT_MOUSE").is_ok_and(|v| on_off(v.trim())));
+            .map(|v| FlightMouse::parse(v))
+            .unwrap_or_else(|| {
+                std::env::var("LARP_FLIGHT_MOUSE")
+                    .ok()
+                    .map(|v| FlightMouse::parse(v.trim()))
+                    .unwrap_or(FlightMouse::Off)
+            });
         let drag_range = custom
             .get("stick_drag_range")
             .and_then(|v| v.parse::<f32>().ok())
@@ -2181,7 +2193,7 @@ fn store() -> &'static Mutex<LiveStore> {
             .or_else(|| env_f32("LARP_STICK_DRAG_RANGE"))
             .unwrap_or(DEFAULT_DRAG_RANGE)
             .clamp(50.0, 5000.0);
-        FLIGHT_MOUSE.store(flight_mouse, Ordering::Relaxed);
+        FLIGHT_MOUSE.store(flight_mouse.as_u8(), Ordering::Relaxed);
         DRAG_RANGE_BITS.store(drag_range.to_bits(), Ordering::Relaxed);
         LMB_MELEE.store(lmb_melee, Ordering::Relaxed);
         ADS_SENS_BITS.store(ads_sens.to_bits(), Ordering::Relaxed);
@@ -2238,7 +2250,7 @@ fn store() -> &'static Mutex<LiveStore> {
                 right_stick_drag = ?names(&bindings.right_drag_vks),
                 stick_drag_range = drag_range,
                 flight_keys = bindings.flight.any(),
-                flight_mouse,
+                flight_mouse = ?flight_mouse,
                 "mouse & keyboard: puzzle drag / pilot-seat flight keys"
             );
         }
@@ -2583,6 +2595,9 @@ pub(crate) enum Profile {
     Modern,
     Vodka,
     Classic,
+    /// The restored VODKA-era PC layout ("怀旧典藏"): raw VODKA 0.7.7 style
+    /// keyboard bindings kept as first-class canonical actions.
+    Legacy,
     Custom,
 }
 
@@ -2592,6 +2607,7 @@ impl Profile {
             Profile::Modern => "modern",
             Profile::Vodka => "vodka",
             Profile::Classic => "classic",
+            Profile::Legacy => "legacy",
             Profile::Custom => "custom",
         }
     }
@@ -2601,6 +2617,7 @@ impl Profile {
             "modern" | "default" => Some(Profile::Modern),
             "vodka" => Some(Profile::Vodka),
             "classic" => Some(Profile::Classic),
+            "legacy" => Some(Profile::Legacy),
             "custom" => Some(Profile::Custom),
             _ => None,
         }
@@ -2612,6 +2629,7 @@ impl Profile {
         match self {
             Profile::Vodka => VODKA_PRESET,
             Profile::Classic => CLASSIC_PRESET,
+            Profile::Legacy => LEGACY_PRESET,
             Profile::Modern | Profile::Custom => &[],
         }
     }
@@ -2737,6 +2755,64 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     ("flight_gear", "G"),
 ];
 
+/// The VODKA-era layout restored from the old `controls.ini` ("怀旧典藏").
+/// It is the first-class, named form of what used to be written as a custom
+/// raw-alias table: A = Shift / Enter, B = R / Backspace, X = Space / X,
+/// RB = Q / Mouse5, RS = C / Mouse3, etc. Flight keys fly with W/S throttle,
+/// Shift/Ctrl pitch, Q/E rudder, A/D roll, G gear and Mouse3 looks around
+/// while the plane is steered by the mouse.
+const LEGACY_PRESET: &[(&str, &str)] = &[
+    ("move_up", "W"),
+    ("move_down", "S"),
+    ("move_left", "A"),
+    ("move_right", "D"),
+    ("sprint", "SHIFT, ENTER"),
+    ("jump", "SPACE, X"),
+    ("reload", "R, BACKSPACE"),
+    ("enter_vehicle", "F"),
+    ("interact", "NONE"),
+    ("weapon_wheel", "TAB"),
+    ("cover", "Q, MOUSE5"),
+    ("crouch", "CTRL"),
+    ("look_behind", "C, MOUSE3"),
+    ("focus", "CAPSLOCK"),
+    ("menu", "ESC"),
+    ("view", "V"),
+    ("dpad_up", "UP"),
+    ("dpad_down", "DOWN"),
+    ("dpad_left", "LEFT"),
+    ("dpad_right", "E, RIGHT, G"),
+    ("shoot_key", "NONE"),
+    ("aim_key", "NONE"),
+    ("partial_trigger", "NONE"),
+    ("vehicle_throttle", "W"),
+    ("vehicle_brake", "S"),
+    ("handbrake", "SPACE"),
+    ("right_stick_mouse", "ALT"),
+    ("walk", "NONE"),
+    ("horn", "MOUSE4"),
+    ("force_on_foot", "NONE"),
+    ("radio_wheel", "NONE"),
+    ("headlights", "H"),
+    ("left_stick_drag", "NONE"),
+    ("right_stick_drag", "NONE"),
+    ("flight_throttle_up", "W"),
+    ("flight_throttle_down", "S"),
+    ("flight_yaw_left", "Q"),
+    ("flight_yaw_right", "E"),
+    ("flight_pitch_down", "SHIFT"),
+    ("flight_pitch_up", "CTRL"),
+    ("flight_roll_left", "NONE"),
+    ("flight_roll_right", "NONE"),
+    ("flight_fire", "SPACE, NUM0"),
+    ("flight_gear", "G"),
+    ("flight_look", "MOUSE3"),
+    ("confirm", "NONE"),
+    ("cancel", "NONE"),
+    ("pause", "NONE"),
+    ("map", "NONE"),
+];
+
 /// Preset keys added after `profile = classic` files were already written. A
 /// file that names the profile but not these keys is still that profile:
 /// the missing keys take the preset's value (filled in at load, so the
@@ -2845,7 +2921,7 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
                 Profile::Custom
             }
         }
-        None => [Profile::Modern, Profile::Vodka, Profile::Classic]
+        None => [Profile::Modern, Profile::Vodka, Profile::Classic, Profile::Legacy]
             .into_iter()
             .find(|&p| matches(p))
             .unwrap_or(Profile::Custom),
@@ -4388,10 +4464,45 @@ const DEFAULT_DRAG_RANGE: f32 = 400.0;
 /// `stick_drag_range` / `LARP_STICK_DRAG_RANGE`: mouse counts from the center
 /// to a full stick (400 by default: about half an inch at 800 DPI).
 static DRAG_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
-/// `flight_mouse` / `LARP_FLIGHT_MOUSE` (off by default): in the pilot's seat
-/// (with flight keys bound) the mouse flies (pitch / roll on the left stick)
-/// instead of turning the camera, like the classic PC "mouse control for flying".
-static FLIGHT_MOUSE: AtomicBool = AtomicBool::new(false);
+/// `flight_mouse` / `LARP_FLIGHT_MOUSE` (off by default): how the mouse flies
+/// in an aircraft's pilot seat instead of turning the camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlightMouse {
+    /// The mouse turns the camera; flight keys fly the aircraft.
+    Off,
+    /// Classic LMB mode: mouse pitch / roll on the left stick.
+    Stick,
+    /// TrueKeys-style plane stick: mouse pitch / yaw (rudder), keyboard roll.
+    Plane,
+}
+
+impl FlightMouse {
+    fn parse(text: &str) -> FlightMouse {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" | "stick" | "pitch_roll" => FlightMouse::Stick,
+            "2" | "plane" | "rudder" | "pitch_rudder" => FlightMouse::Plane,
+            _ => FlightMouse::Off,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            FlightMouse::Off => 0,
+            FlightMouse::Stick => 1,
+            FlightMouse::Plane => 2,
+        }
+    }
+
+    fn from_u8(value: u8) -> FlightMouse {
+        match value {
+            1 => FlightMouse::Stick,
+            2 => FlightMouse::Plane,
+            _ => FlightMouse::Off,
+        }
+    }
+}
+
+static FLIGHT_MOUSE: AtomicU8 = AtomicU8::new(0);
 
 /// Where the puzzle drag has put each stick (raw, before the dead-zone clear).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -4607,6 +4718,7 @@ fn apply_flight_overrides(
     right_trigger: &mut f32,
     left_x: &mut f32,
     left_y: &mut f32,
+    mouse: Option<(f32, f32)>,
 ) {
     let f = &cfg.flight;
     let held = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
@@ -4615,15 +4727,34 @@ fn apply_flight_overrides(
     };
     *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
     *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
+    // TrueKeys-style plane steering: (horizontal, vertical) from the mouse
+    // stick. Vertical pitches the nose (same sign as the left stick), the
+    // keyboard / on-foot pitch keys stay active and whichever pushes further
+    // wins; horizontal works the rudder, X / B, only when it pushes further
+    // than the bound yaw keys.
+    let (mouse_yaw, mouse_pitch) = mouse.unwrap_or((0.0, 0.0));
+    *left_y = stronger(*left_y, mouse_pitch);
     *right_trigger = right_trigger.max(held(&f.throttle_up));
     *left_trigger = left_trigger.max(held(&f.throttle_down));
     // the game's aircraft scheme (as documented in upstream PRs #482 and #794):
     // yaw left / right are X / B, fire is RB, the landing gear is L3.
-    if held(&f.yaw_left) > 0.0 {
-        *buttons |= X;
-    }
-    if held(&f.yaw_right) > 0.0 {
-        *buttons |= B;
+    let key_yaw = held(&f.yaw_right) - held(&f.yaw_left);
+    if mouse_yaw.abs() > key_yaw.abs() && mouse_yaw.abs() > 0.0 {
+        // The mouse steers the rudder this frame: replace the yaw keys'
+        // direction only (fire, gear, roll and throttle are untouched).
+        *buttons &= !(X | B);
+        if mouse_yaw < 0.0 {
+            *buttons |= X;
+        } else {
+            *buttons |= B;
+        }
+    } else {
+        if held(&f.yaw_left) > 0.0 {
+            *buttons |= X;
+        }
+        if held(&f.yaw_right) > 0.0 {
+            *buttons |= B;
+        }
     }
     if held(&f.fire) > 0.0 {
         *buttons |= RIGHT_SHOULDER;
@@ -4675,7 +4806,15 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     // wheel in normal driving, back to on-foot caps in menus, the cinematic
     // camera, radial wheel and after leaving the seat.
     larp_game::prompts::use_driving_prompts(driving && !cinematic && !ui_or_wheel && !flying);
-    let flight_mouse = flying && captured && !map_open && FLIGHT_MOUSE.load(Ordering::Relaxed);
+    let flight_mode = if flying && captured && !map_open {
+        FlightMouse::from_u8(FLIGHT_MOUSE.load(Ordering::Relaxed))
+    } else {
+        FlightMouse::Off
+    };
+    // TrueKeys-style: holding the look key gives the mouse back to the camera
+    // for that frame; releasing it returns to steering the aircraft.
+    let flight_look_held = flight_mode != FlightMouse::Off && any_bound_vk_held(keys, mb, &cfg.flight.look);
+    let flight_mouse = matches!(flight_mode, FlightMouse::Stick | FlightMouse::Plane) && !flight_look_held;
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
@@ -4724,6 +4863,13 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
         crate::mousehook::clear_motion();
     }
 
+    let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
+    let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
+    let sens = camera_look_sensitivity();
+    let invert_y = INVERT_Y.load(Ordering::Relaxed);
+    // One filter step per frame: plane steering uses it as yaw/pitch, the old
+    // Stick mode as roll/pitch, and the camera path below reuses the result.
+    let mouse_steer = if flight_mouse { Some(smooth_mouse_stick(dx, dy, sens, invert_y)) } else { None };
     let mut buttons = if flying {
         eval_flight_buttons(&cfg, keys, mb, direct_active)
     } else {
@@ -4795,6 +4941,7 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
             &mut right_trigger,
             &mut left_x,
             &mut left_y,
+            if flight_mode == FlightMouse::Plane { mouse_steer } else { None },
         );
     }
     left_trigger = press_partially(partial_held, level, left_trigger);
@@ -4832,10 +4979,6 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
         Ordering::Relaxed,
     );
 
-    let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
-    let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
-    let sens = camera_look_sensitivity();
-    let invert_y = INVERT_Y.load(Ordering::Relaxed);
     positional_stick_mode(if auto_stick { 3 } else { 0 });
     let (left_drag, right_drag) = {
         let mut d = DRAG.lock().unwrap_or_else(|e| e.into_inner());
@@ -4854,10 +4997,15 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
         r
     } else if left_drag.is_some() {
         (0.0, 0.0)
-    } else if flight_mouse {
-        let (mx, my) = smooth_mouse_stick(dx, dy, sens, invert_y);
-        left_x = stronger(left_x, mx);
-        left_y = stronger(left_y, my);
+    } else if let Some((mx, my)) = mouse_steer {
+        // Stick: mouse rolls and pitches on the left stick (classic LMB
+        // flight_mouse). Plane: pitch and yaw were already applied to the
+        // aircraft's controls in apply_flight_overrides above; left_x (roll)
+        // stays with the keyboard keys, and the mouse never turns the camera.
+        if flight_mode == FlightMouse::Stick {
+            left_x = stronger(left_x, mx);
+            left_y = stronger(left_y, my);
+        }
         (0.0, 0.0)
     } else if !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
@@ -5969,8 +6117,89 @@ mod tests {
         let (mut lt, mut rt) = (0.0, 0.0);
         let mut lx = 0.0;
         let mut ly = 0.0;
-        apply_flight_overrides(b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly);
+        apply_flight_overrides(b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None);
         (buttons, lt, rt, lx, ly)
+    }
+
+    #[test]
+    fn flight_mouse_mode_parses_off_stick_and_plane() {
+        for off in ["0", "off", "false", "", "camera"] {
+            assert_eq!(FlightMouse::parse(off), FlightMouse::Off, "{off}");
+        }
+        for stick in ["1", "on", "true", "stick", "pitch_roll"] {
+            assert_eq!(FlightMouse::parse(stick), FlightMouse::Stick, "{stick}");
+        }
+        for plane in ["2", "plane", "rudder", "pitch_rudder", " Plane "] {
+            assert_eq!(FlightMouse::parse(plane), FlightMouse::Plane, "{plane}");
+        }
+        assert_eq!(FlightMouse::from_u8(FlightMouse::Plane.as_u8()), FlightMouse::Plane);
+    }
+
+    #[test]
+    fn plane_mouse_steers_pitch_and_rudder_and_keeps_fire_gear_roll_and_throttle() {
+        let b = build_bindings(&preset_map(Profile::Legacy));
+        // (yaw, pitch) from the mouse stick: right yaw -> B, left yaw -> X.
+        let fly_mouse = |keys: &[KeyState], mb: u32, yaw: f32, pitch: f32| -> (u32, f32, f32, f32, f32) {
+            let mut buttons = eval_flight_buttons(&b, keys, mb, true);
+            let (mut lt, mut rt) = (0.0, 0.0);
+            let mut lx = 0.0;
+            let mut ly = 0.0;
+            apply_flight_overrides(&b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, Some((yaw, pitch)));
+            (buttons, lt, rt, lx, ly)
+        };
+        // Mouse right -> rudder right (B), mouse left -> rudder left (X); vertical -> left stick pitch.
+        assert_eq!(fly_mouse(&[], 0, 0.8, 0.0).0, B);
+        assert_eq!(fly_mouse(&[], 0, -0.8, 0.0).0, X);
+        assert_eq!(fly_mouse(&[], 0, 0.0, -0.7).4, -0.7);
+        assert_eq!(fly_mouse(&[], 0, 0.0, 0.7).4, 0.7);
+        // Keyboard roll (A / D) still works while the mouse yaws; it is not overwritten.
+        let d = fly_mouse(&[ks(b'D')], 0, 0.8, 0.0);
+        assert!(d.0 & B != 0, "mouse rudder B");
+        assert_eq!(d.3, 1.0, "D still rolls right");
+        let a = fly_mouse(&[ks(b'A')], 0, -0.8, 0.0);
+        assert!(a.0 & X != 0, "mouse rudder X");
+        assert_eq!(a.3, -1.0, "A still rolls left");
+        // Fire (Space), gear (G), throttle (W / S) still reach the pad while the mouse steers.
+        let all_keys = [ks(0x20), ks(b'G'), ks(b'W'), ks(b'S')];
+        let (buttons, lt, rt, lx, ly) = fly_mouse(&all_keys, 0, 0.8, -0.9);
+        assert!(buttons & RIGHT_SHOULDER != 0, "Space fires while mouse pitches");
+        assert!(buttons & LEFT_STICK != 0, "G still works landing gear");
+        assert_eq!(lt, 1.0, "S throttle down / descend");
+        assert_eq!(rt, 1.0, "W throttle up");
+        assert_eq!(lx, 0.0);
+        assert_eq!(ly, -0.9);
+        // A bound digital yaw key (full 1.0) still wins over the mouse rudder; the mouse
+        // alone gives X / B as checked above.
+        assert_eq!(fly_mouse(&[ks(b'Q')], 0, 0.0, 0.0).0, X);
+        assert_eq!(fly_mouse(&[ks(b'Q')], 0, 0.8, 0.0).0, X);
+    }
+
+    #[test]
+    fn lmb_toml_flight_mouse_reaches_the_engine_entries() {
+        let doc = crate::settings::lmb_config::LmbDocument::parse("[controls]\nflight_mouse = \"plane\"\n");
+        let (_, c) = parse_lmb_controls_doc(&doc);
+        assert_eq!(c.get("flight_mouse").map(String::as_str), Some("plane"));
+        let merged = merge_bindings_and_controls(&HashMap::new(), &c);
+        assert_eq!(
+            FlightMouse::parse(merged.get("flight_mouse").map(String::as_str).unwrap_or("")),
+            FlightMouse::Plane
+        );
+    }
+
+    #[test]
+    fn legacy_preset_is_recognised_from_its_own_bindings() {
+        let mut entries = preset_map(Profile::Legacy);
+        entries.insert("profile".to_owned(), "legacy".to_owned());
+        assert_eq!(infer_profile(&entries), Profile::Legacy);
+        let b = build_bindings(&entries);
+        // All VODKA-era keys land on the canonical actions.
+        assert_eq!(b.move_up, b'W');
+        assert_eq!(b.left_drag_vks, Vec::<u8>::new());
+        assert_eq!(b.flight.fire, vec![0x20, 0x60]);
+        assert_eq!(b.flight.look, vec![0x04], "Mouse3 looks around in the pilot seat");
+        // The old raw-alias table now infers Legacy too when no profile is named.
+        entries.remove("profile");
+        assert_eq!(infer_profile(&entries), Profile::Legacy);
     }
 
     #[test]
@@ -6009,7 +6238,7 @@ mod tests {
         assert_eq!(fly(&b, &[ks(b'G')], 0).0, LEFT_STICK);
         // LMB / RMB keep RT / LT (the triggers mnk_pad sets are not cleared).
         let (mut buttons, mut lt, mut rt, mut lx, mut ly) = (0, 1.0, 1.0, 0.0, 0.0);
-        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly);
+        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None);
         assert_eq!((lt, rt), (1.0, 1.0));
         // Diagonals: nose up + roll right together.
         let (_, _, _, lx, ly) = fly(&b, &[ks(0x65), ks(0x66)], 0);

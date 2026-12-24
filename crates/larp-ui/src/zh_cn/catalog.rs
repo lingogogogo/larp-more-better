@@ -1168,6 +1168,12 @@ pub fn caption(source: &str) -> &str {
         "Imported" => "已导入",
         "Mythic" => "神话级",
         "Achievement" => "成就",
+        "Legacy" => "怀旧典藏",
+        "Aircraft mouse steering" => "飞机鼠标操控",
+        "Pitch + roll" => "俯仰 + 滚转",
+        "Pitch + rudder" => "俯仰 + 方向舵",
+        "Choose what the mouse does in an aircraft's pilot seat." => "选择在飞机驾驶舱中鼠标的作用。",
+        "Off: camera. Pitch + roll: old stick. Pitch + rudder: TrueKeys style." => "关闭：转动镜头。俯仰 + 滚转：旧版摇杆。俯仰 + 方向舵：TrueKeys 风格。",
         _ => source,
     }
 }

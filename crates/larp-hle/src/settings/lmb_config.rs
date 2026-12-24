@@ -2586,6 +2586,12 @@ pub fn read_controls_entries(doc: &LmbDocument) -> (BTreeMap<String, String>, BT
     if let Some(b) = doc.get_bool("controls", "shift_sprint_toggle") {
         controls.insert("shift_sprint_toggle".to_owned(), if b { "1" } else { "0" }.to_owned());
     }
+    if let Some(s) = doc.get_str("controls", "flight_mouse") {
+        let t = s.trim().to_ascii_lowercase();
+        if !t.is_empty() {
+            controls.insert("flight_mouse".to_owned(), t);
+        }
+    }
     for (k, v) in doc.section_entries("controls.bindings") {
         if let Some(s) = v.as_str() {
             bindings.insert(k.to_owned(), s);

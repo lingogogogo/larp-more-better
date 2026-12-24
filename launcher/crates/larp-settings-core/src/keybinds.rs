@@ -70,6 +70,7 @@ pub const BINDINGS: &[BindDef] = &[
     bind!("flight_roll_right", "Aircraft roll right", "D", "Roll right.", []),
     bind!("flight_fire", "Aircraft fire", "SPACE", "Fire aircraft weapons.", []),
     bind!("flight_gear", "Aircraft landing gear", "G", "Raise or lower the landing gear.", []),
+    bind!("flight_look", "Aircraft look-around", "NONE", "Hold in the pilot seat to look around while the mouse steers the aircraft.", ["plane_look_key"]),
 ];
 
 pub fn find(key: &str) -> Option<&'static BindDef> {

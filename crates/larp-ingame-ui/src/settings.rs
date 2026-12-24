@@ -121,6 +121,7 @@ pub enum SettingId {
     NvapiCvv,
     RtGiUltra,
     ControlPreset,
+    FlightMouse,
     FirstPerson,
     TouchpadMap,
     PadFirstPerson,
@@ -287,7 +288,7 @@ pub enum SettingId {
     KeyBindings,
 }
 
-pub const SETTING_COUNT: usize = 207;
+pub const SETTING_COUNT: usize = 208;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [
@@ -334,6 +335,7 @@ impl SettingId {
         SettingId::NvapiCvv,
         SettingId::RtGiUltra,
         SettingId::ControlPreset,
+        SettingId::FlightMouse,
         SettingId::FirstPerson,
         SettingId::TouchpadMap,
         SettingId::PadFirstPerson,
@@ -1267,9 +1269,23 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         advanced: false,
         when: When::Now,
         control: Control::Choice,
-        options: &["Stock", "Vodka", "Classic", "Custom"],
+        options: &["Stock", "Vodka", "Classic", "Legacy", "Custom"],
         default: 0,
         blurb: ["Selects the keyboard and mouse layout.", "Changes apply immediately."],
+    },
+    SettingSpec {
+        id: SettingId::FlightMouse,
+        label: "Aircraft mouse steering",
+        home: Tab::Controls,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["Off", "Pitch + roll", "Pitch + rudder"],
+        default: 0,
+        blurb: [
+            "Choose what the mouse does in an aircraft's pilot seat.",
+            "Off: camera. Pitch + roll: old stick. Pitch + rudder: TrueKeys style.",
+        ],
     },
     SettingSpec {
         id: SettingId::FirstPerson,

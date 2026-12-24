@@ -2563,8 +2563,8 @@ bad_line_without_equals
         let live_count = REGISTRY.iter().filter(|d| d.when == CoreWhen::Live).count();
         let reset_count = REGISTRY.iter().filter(|d| d.when == CoreWhen::FrameReset).count();
         let restart_count = REGISTRY.iter().filter(|d| d.when == CoreWhen::Restart).count();
-        assert_eq!(REGISTRY.len(), 110);
-        assert_eq!(live_count, 39);
+        assert_eq!(REGISTRY.len(), 111);
+        assert_eq!(live_count, 40);
         assert_eq!(reset_count, 10);
         assert_eq!(restart_count, 61);
 

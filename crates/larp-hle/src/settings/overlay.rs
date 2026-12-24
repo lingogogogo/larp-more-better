@@ -164,7 +164,8 @@ fn link(id: SettingId) -> Link {
         },
         SettingId::Vsync => Link::Kept { key: "vsync", var: Some("LARP_VSYNC"), values: &["0", "1"], takes: Takes::Now },
         SettingId::RtGiUltra => Link::Kept { key: "rt_gi_ultra", var: Some("LARP_RT_GI_ULTRA"), values: &["0", "1"], takes: Takes::Start },
-        SettingId::ControlPreset => Link::Kept { key: "preset", var: None, values: &["default", "vodka", "classic", "custom"], takes: Takes::Now },
+        SettingId::ControlPreset => Link::Kept { key: "preset", var: None, values: &["default", "vodka", "classic", "legacy", "custom"], takes: Takes::Now },
+        SettingId::FlightMouse => Link::Canon,
         SettingId::FirstPerson => Link::Opt { key: "first_person", picks: &["off", "on"] },
         SettingId::TouchpadMap => Link::Kept { key: "ds_touchpad_map", var: Some("LARP_DS_TOUCHPAD_MAP"), values: &["0", "1"], takes: Takes::Now },
         SettingId::PadFirstPerson => Link::Kept {
@@ -704,7 +705,8 @@ fn profile_index(profile: crate::modules::gameinput::mouse::Profile) -> u16 {
         Profile::Modern => 0,
         Profile::Vodka => 1,
         Profile::Classic => 2,
-        Profile::Custom => 3,
+        Profile::Legacy => 3,
+        Profile::Custom => 4,
     }
 }
 

@@ -318,6 +318,10 @@ fn default_bindings_rev() -> u32 {
     CONTROLS_BINDINGS_REV
 }
 
+fn default_flight_mouse() -> String {
+    "off".into()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControlsConfig {
     pub kbm_enabled: bool,
@@ -331,6 +335,10 @@ pub struct ControlsConfig {
     pub invert_y: bool,
     pub native_aim: bool,
     pub menu_mouse: bool,
+    /// `[controls] flight_mouse`: `off`, `stick` (classic pitch/roll) or
+    /// `plane` (TrueKeys-style pitch/yaw rudder steering).
+    #[serde(default = "default_flight_mouse")]
+    pub flight_mouse: String,
     pub first_person: bool,
     #[serde(default)]
     pub first_person_fov: u32,
@@ -361,6 +369,7 @@ impl Default for ControlsConfig {
             invert_y: false,
             native_aim: true,
             menu_mouse: true,
+            flight_mouse: "off".into(),
             first_person: false,
             first_person_fov: 0,
             pad_first_person: "off".into(),
@@ -819,6 +828,12 @@ impl LmbConfig {
         write_bool(out, "invert_y", copy.controls.invert_y);
         write_bool(out, "native_aim", copy.controls.native_aim);
         write_bool(out, "menu_mouse", copy.controls.menu_mouse);
+        let flight_mouse = match copy.controls.flight_mouse.as_str() {
+            "stick" => "stick",
+            "plane" => "plane",
+            _ => "off",
+        };
+        write_str(out, "flight_mouse", flight_mouse);
         write_bool(out, "first_person", copy.controls.first_person);
         write_u32(out, "first_person_fov", copy.controls.first_person_fov);
         write_str(out, "pad_first_person", &copy.controls.pad_first_person);
@@ -1197,12 +1212,67 @@ impl LmbConfig {
         ("flight_gear", "G"),
     ];
 
-    /// Apply a controls preset (`"default"`, `"vodka"`, `"classic"`, or `"custom"`).
+    /// Canonical "怀旧典藏" (Legacy) bindings matching `larp-hle`
+    /// `gameinput/mouse.rs` (`LEGACY_PRESET`): the restored VODKA-era layout.
+    pub const LEGACY_CONTROL_BINDINGS: &'static [(&'static str, &'static str)] = &[
+        ("move_up", "W"),
+        ("move_down", "S"),
+        ("move_left", "A"),
+        ("move_right", "D"),
+        ("sprint", "SHIFT, ENTER"),
+        ("jump", "SPACE, X"),
+        ("reload", "R, BACKSPACE"),
+        ("enter_vehicle", "F"),
+        ("interact", "NONE"),
+        ("weapon_wheel", "TAB"),
+        ("cover", "Q, MOUSE5"),
+        ("crouch", "CTRL"),
+        ("look_behind", "C, MOUSE3"),
+        ("focus", "CAPSLOCK"),
+        ("menu", "ESC"),
+        ("view", "V"),
+        ("dpad_up", "UP"),
+        ("dpad_down", "DOWN"),
+        ("dpad_left", "LEFT"),
+        ("dpad_right", "E, RIGHT, G"),
+        ("shoot_key", "NONE"),
+        ("aim_key", "NONE"),
+        ("partial_trigger", "NONE"),
+        ("vehicle_throttle", "W"),
+        ("vehicle_brake", "S"),
+        ("handbrake", "SPACE"),
+        ("right_stick_mouse", "ALT"),
+        ("walk", "NONE"),
+        ("horn", "MOUSE4"),
+        ("force_on_foot", "NONE"),
+        ("radio_wheel", "NONE"),
+        ("headlights", "H"),
+        ("left_stick_drag", "NONE"),
+        ("right_stick_drag", "NONE"),
+        ("flight_throttle_up", "W"),
+        ("flight_throttle_down", "S"),
+        ("flight_yaw_left", "Q"),
+        ("flight_yaw_right", "E"),
+        ("flight_pitch_down", "SHIFT"),
+        ("flight_pitch_up", "CTRL"),
+        ("flight_roll_left", "NONE"),
+        ("flight_roll_right", "NONE"),
+        ("flight_fire", "SPACE, NUM0"),
+        ("flight_gear", "G"),
+        ("flight_look", "MOUSE3"),
+        ("confirm", "NONE"),
+        ("cancel", "NONE"),
+        ("pause", "NONE"),
+        ("map", "NONE"),
+    ];
+
+    /// Apply a controls preset (`"default"`, `"vodka"`, `"classic"`, `"legacy"`, or `"custom"`).
     /// `"custom"` preserves existing `[controls.bindings]` untouched.
     pub fn apply_controls_preset(&mut self, preset: &str) {
         let p = match preset.trim().to_ascii_lowercase().as_str() {
             "vodka" => "vodka",
             "classic" => "classic",
+            "legacy" => "legacy",
             "custom" => "custom",
             _ => "default",
         };
@@ -1215,6 +1285,7 @@ impl LmbConfig {
         let table: &[(&str, &str)] = match p {
             "vodka" => Self::VODKA_CONTROL_BINDINGS,
             "classic" => Self::CLASSIC_CONTROL_BINDINGS,
+            "legacy" => Self::LEGACY_CONTROL_BINDINGS,
             _ => &[],
         };
         for &(k, v) in table {
@@ -1256,7 +1327,7 @@ impl LmbConfig {
     fn migrate_legacy_controls_bindings(&mut self) {
         if self.controls.bindings_rev < CONTROLS_BINDINGS_REV {
             let preset = self.controls.preset.clone();
-            if matches!(preset.as_str(), "default" | "vodka" | "classic") {
+            if matches!(preset.as_str(), "default" | "vodka" | "classic" | "legacy") {
                 self.apply_controls_preset(&preset);
             } else {
                 self.controls.bindings_rev = CONTROLS_BINDINGS_REV;
@@ -1714,6 +1785,14 @@ impl LmbConfig {
                     if let Some(b) = as_bool(&val) {
                         self.controls.menu_mouse = b;
                     }
+                }
+                "flight_mouse" => {
+                    let v = as_string(&val).trim().to_ascii_lowercase();
+                    self.controls.flight_mouse = match v.as_str() {
+                        "stick" | "pitch_roll" | "1" | "on" | "true" => "stick".into(),
+                        "plane" | "rudder" | "pitch_rudder" | "2" => "plane".into(),
+                        _ => "off".into(),
+                    };
                 }
                 "first_person" => {
                     if let Some(b) = as_bool(&val) {
@@ -3575,4 +3654,19 @@ future_ach_flag = "keep"
         assert_eq!(legacy_again.display, parsed.display);
         assert_eq!(legacy_again.ui, parsed.ui);
     }
+    #[test]
+    fn legacy_preset_and_flight_mouse_round_trip() {
+        let mut cfg = LmbConfig::default();
+        cfg.apply_controls_preset("legacy");
+        assert_eq!(cfg.controls.preset, "legacy");
+        assert_eq!(cfg.controls.bindings["flight_fire"], "SPACE, NUM0");
+        assert_eq!(cfg.controls.bindings["flight_look"], "MOUSE3");
+        assert_eq!(cfg.controls.bindings["cover"], "Q, MOUSE5");
+        cfg.controls.flight_mouse = "plane".into();
+        let back = LmbConfig::parse(&cfg.serialize()).unwrap();
+        assert_eq!(back.controls.preset, "legacy");
+        assert_eq!(back.controls.flight_mouse, "plane");
+        assert_eq!(back.controls.bindings["flight_fire"], "SPACE, NUM0");
+    }
+
 }
