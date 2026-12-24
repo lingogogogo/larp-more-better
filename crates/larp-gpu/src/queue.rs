@@ -864,7 +864,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         if !this.is_null() {
             let ahead = crate::heapahead::before(lists);
             if !ahead.is_empty() {
-                let order = vec![0; ahead.len()];
+                let order = crate::heapahead::in_turn(&ahead);
                 let mut held = lock(&queue(this).held);
                 if held.can_submit_directly() && crate::host::late() {
                     drop(held);

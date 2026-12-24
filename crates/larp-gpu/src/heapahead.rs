@@ -37,7 +37,11 @@ struct State<T> {
     covered_pass: u64,
     covered_promised: bool,
     asked_pass: u64,
+    /// The pass the background thread makes now (`LARP_HEAP_AHEAD=1`).
     running_pass: u64,
+    /// The passes title threads record now (`LARP_HEAP_AHEAD=order`): the
+    /// next frame's can start while the last one's is still recorded.
+    recording: Vec<u64>,
     ready: Vec<ReadyPass<T>>,
 }
 
@@ -52,6 +56,7 @@ impl<T> State<T> {
             covered_promised: false,
             asked_pass: 0,
             running_pass: 0,
+            recording: Vec::new(),
             ready: Vec::new(),
         }
     }
@@ -251,6 +256,35 @@ impl<T> Engine<T> {
         }
     }
 
+    /// The pass of `frame` (`LARP_HEAP_AHEAD=order`): the one another thread
+    /// made or records now, or a new one the caller records and hands to
+    /// [`Self::order_end`].
+    fn order_begin(&self, frame: u64) -> OrderTurn<T> {
+        let mut st = self.lock();
+        if st.frame == frame && st.order_pass != 0 {
+            return OrderTurn::Shared(st.order_pass);
+        }
+        let pass_id = st.alloc_pass();
+        st.frame = frame;
+        st.order_pass = pass_id;
+        st.recording.push(pass_id);
+        OrderTurn::Record(pass_id, st.drain_for_kick())
+    }
+
+    /// `pass_id` is recorded (`made`), or could not be.
+    fn order_end(&self, pass_id: u64, made: Option<T>) {
+        {
+            let mut st = self.lock();
+            st.recording.retain(|&p| p != pass_id);
+            if let Some(list) = made {
+                st.ready.push(ReadyPass { pass_id, list, promised: true });
+            } else if st.order_pass == pass_id {
+                st.order_pass = 0;
+            }
+        }
+        self.made.notify_all();
+    }
+
     fn before_passes(&self, pass_ids: &[u64]) -> Vec<T> {
         if pass_ids.is_empty() {
             return Vec::new();
@@ -263,7 +297,7 @@ impl<T> Engine<T> {
         wanted.dedup();
         let mut st = self.lock();
         let needs_wait = |st: &State<T>| {
-            wanted.iter().any(|&pid| st.running_pass == pid || st.asked_pass == pid)
+            wanted.iter().any(|&pid| st.running_pass == pid || st.asked_pass == pid || st.recording.contains(&pid))
         };
         if needs_wait(&st) {
             let began = Instant::now();
@@ -294,6 +328,20 @@ impl<T> Engine<T> {
         }
         out
     }
+}
+
+/// What [`Engine::order_begin`] has the caller do.
+enum OrderTurn<T> {
+    /// Nothing: this pass is the frame's.
+    Shared(u64),
+    /// Record this pass; the lists no submission took are to be recycled.
+    Record(u64, Vec<T>),
+}
+
+/// The order `ahead`'s lists run in, as [`crate::host::Host::execute_late`]
+/// takes it: places in the lists, each once, the oldest pass first.
+pub(crate) fn in_turn<T>(ahead: &[T]) -> Vec<usize> {
+    (0..ahead.len()).collect()
 }
 
 static ENGINE: Engine<Detached> = Engine::new();
@@ -385,19 +433,12 @@ pub(crate) fn made_in_order(
     if !order() {
         return None;
     }
-    let (pass_id, unsent) = {
-        let mut st = ENGINE.lock();
-        if st.frame == frame && st.order_pass != 0 {
-            let pass_id = st.order_pass;
+    let (pass_id, unsent) = match ENGINE.order_begin(frame) {
+        OrderTurn::Shared(pass_id) => {
             STATS[SERVED].fetch_add(1, Relaxed);
             return Some(pass_id);
         }
-        let pass_id = st.alloc_pass();
-        st.frame = frame;
-        st.order_pass = pass_id;
-        st.running_pass = pass_id;
-        let unsent = st.drain_for_kick();
-        (pass_id, unsent)
+        OrderTurn::Record(pass_id, unsent) => (pass_id, unsent),
     };
     if !unsent.is_empty() {
         STATS[DROPPED].fetch_add(unsent.len() as u64, Relaxed);
@@ -417,16 +458,7 @@ pub(crate) fn made_in_order(
     STATS[PASS_US].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     STATS[INSIDE].fetch_add(1, Relaxed);
     let ok = made.is_some();
-    {
-        let mut st = ENGINE.lock();
-        st.running_pass = 0;
-        if let Some(list) = made {
-            st.ready.push(ReadyPass { pass_id, list, promised: true });
-        } else if st.order_pass == pass_id {
-            st.order_pass = 0;
-        }
-    }
-    ENGINE.made.notify_all();
+    ENGINE.order_end(pass_id, made);
     ok.then_some(pass_id)
 }
 
@@ -585,6 +617,74 @@ mod tests {
         assert_eq!(parse_mode(Some("on")), Mode::Ahead);
         assert_eq!(parse_mode(Some("order")), Mode::Order);
         assert_eq!(parse_mode(Some("bogus")), Mode::Off);
+    }
+
+    fn record(engine: &Engine<&'static str>, frame: u64) -> u64 {
+        match engine.order_begin(frame) {
+            OrderTurn::Record(pass, _) => pass,
+            OrderTurn::Shared(pass) => panic!("frame {frame} already has pass {pass}"),
+        }
+    }
+
+    /// A submission that needs `pass`, on a thread of its own: what it runs ahead.
+    fn submit(engine: &Arc<Engine<&'static str>>, pass: u64) -> mpsc::Receiver<Vec<&'static str>> {
+        let (sent, got) = mpsc::channel();
+        let engine = Arc::clone(engine);
+        std::thread::spawn(move || sent.send(engine.before_passes(&[pass])));
+        got
+    }
+
+    const STILL_WAITS: Duration = Duration::from_millis(100);
+    const DONE_BY: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_submission_waits_for_its_pass_after_the_next_frames_starts() {
+        let engine = Arc::new(Engine::<&'static str>::new());
+        let first = record(&engine, 31);
+        let second = record(&engine, 32);
+        let got = submit(&engine, first);
+        assert_eq!(got.recv_timeout(STILL_WAITS), Err(mpsc::RecvTimeoutError::Timeout), "sent before its refresh");
+        engine.order_end(first, Some("frame 31"));
+        assert_eq!(got.recv_timeout(DONE_BY), Ok(vec!["frame 31"]));
+        engine.order_end(second, Some("frame 32"));
+        assert_eq!(engine.before_passes(&[second]), vec!["frame 32"]);
+    }
+
+    #[test]
+    fn a_submission_waits_for_its_pass_after_the_other_one_ends() {
+        let engine = Arc::new(Engine::<&'static str>::new());
+        let first = record(&engine, 31);
+        let second = record(&engine, 32);
+        engine.order_end(first, Some("frame 31"));
+        let got = submit(&engine, second);
+        assert_eq!(got.recv_timeout(STILL_WAITS), Err(mpsc::RecvTimeoutError::Timeout), "sent before its refresh");
+        engine.order_end(second, Some("frame 32"));
+        assert_eq!(got.recv_timeout(DONE_BY), Ok(vec!["frame 32"]));
+        assert_eq!(engine.before_passes(&[first]), vec!["frame 31"]);
+    }
+
+    #[test]
+    fn a_frames_pass_is_shared_and_one_that_failed_holds_nobody_up() {
+        let engine = Arc::new(Engine::<&'static str>::new());
+        let pass = record(&engine, 31);
+        assert!(matches!(engine.order_begin(31), OrderTurn::Shared(p) if p == pass));
+        let got = submit(&engine, pass);
+        engine.order_end(pass, None);
+        assert_eq!(got.recv_timeout(DONE_BY), Ok(Vec::new()));
+        assert_ne!(record(&engine, 31), pass, "the frame's next recorder makes it anew");
+    }
+
+    #[test]
+    fn two_passes_in_one_submission_run_once_each_oldest_first() {
+        let engine = Arc::new(Engine::<&'static str>::new());
+        let (first, second) = (record(&engine, 31), record(&engine, 32));
+        engine.order_end(second, Some("frame 32"));
+        engine.order_end(first, Some("frame 31"));
+        let ahead = engine.before_passes(&[second, first, second]);
+        let run: Vec<_> = in_turn(&ahead).into_iter().map(|i| ahead[i]).collect();
+        assert_eq!(run, ["frame 31", "frame 32"]);
+        assert_eq!(in_turn(&["one"]), [0]);
+        assert!(in_turn::<&str>(&[]).is_empty());
     }
 
     #[test]
