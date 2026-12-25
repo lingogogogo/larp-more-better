@@ -607,6 +607,10 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "flight_look",
         aliases: &["plane_look_key"],
     },
+    ControlMeta {
+        key: "flight_engage",
+        aliases: &["mouse_flight", "flight_mouse_hold"],
+    },
 ];
 
 /// The keys that fly an aircraft from the pilot's seat (`flight_*`,
@@ -625,6 +629,9 @@ struct FlightBinds {
     fire: Vec<u8>,
     gear: Vec<u8>,
     look: Vec<u8>,
+    /// Held in GTA V mouse-flight mode to steer the aircraft with the mouse;
+    /// released, the mouse turns the camera.
+    engage: Vec<u8>,
 }
 
 impl FlightBinds {
@@ -641,6 +648,7 @@ impl FlightBinds {
             &self.fire,
             &self.gear,
             &self.look,
+            &self.engage,
         ]
         .into_iter()
         .flatten()
@@ -1241,6 +1249,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             fire: optional_keys(&["flight_fire", "flightfire"]),
             gear: optional_keys(&["flight_gear", "flightgear"]),
             look: optional_keys(&["flight_look", "plane_look_key", "flightlook"]),
+            engage: optional_keys(&["flight_engage", "mouse_flight", "flight_mouse_hold"]),
         },
     }
 }
@@ -2758,9 +2767,10 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
 /// The VODKA-era layout restored from the old `controls.ini` ("怀旧典藏").
 /// It is the first-class, named form of what used to be written as a custom
 /// raw-alias table: A = Shift / Enter, B = R / Backspace, X = Space / X,
-/// RB = Q / Mouse5, RS = C / Mouse3, etc. Flight keys fly with W/S throttle,
-/// Shift/Ctrl pitch, Q/E rudder, A/D roll, G gear and Mouse3 looks around
-/// while the plane is steered by the mouse.
+/// RB = Q / Mouse5, RS = C / Mouse3, etc. The aircraft keys use the GTA V PC
+/// keyboard layout on top of the mouse virtual stick: W/S throttle, A/D
+/// yaw, Num8/Num5 pitch forward/back, Num4/Num6 roll left/right, Space fire,
+/// G gear; Mouse3 looks around while the mouse steers pitch and roll.
 const LEGACY_PRESET: &[(&str, &str)] = &[
     ("move_up", "W"),
     ("move_down", "S"),
@@ -2798,15 +2808,16 @@ const LEGACY_PRESET: &[(&str, &str)] = &[
     ("right_stick_drag", "NONE"),
     ("flight_throttle_up", "W"),
     ("flight_throttle_down", "S"),
-    ("flight_yaw_left", "Q"),
-    ("flight_yaw_right", "E"),
-    ("flight_pitch_down", "SHIFT"),
-    ("flight_pitch_up", "CTRL"),
-    ("flight_roll_left", "NONE"),
-    ("flight_roll_right", "NONE"),
-    ("flight_fire", "SPACE, NUM0"),
+    ("flight_yaw_left", "A"),
+    ("flight_yaw_right", "D"),
+    ("flight_pitch_down", "NUM8"),
+    ("flight_pitch_up", "NUM5"),
+    ("flight_roll_left", "NUM4"),
+    ("flight_roll_right", "NUM6"),
+    ("flight_fire", "SPACE"),
     ("flight_gear", "G"),
     ("flight_look", "MOUSE3"),
+    ("flight_engage", "MOUSE1"),
     ("confirm", "NONE"),
     ("cancel", "NONE"),
     ("pause", "NONE"),
@@ -4181,7 +4192,7 @@ static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
 /// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
 /// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
 /// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
-fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
+fn smooth_look_velocity(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
     let now = Instant::now();
     let (vx, vy) = {
         let mut f = LOOK_FILTER.lock().unwrap_or_else(|e| e.into_inner());
@@ -4213,7 +4224,11 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
         f.vy += weight * (target_y - f.vy);
         (f.vx, f.vy)
     };
+    (vx, vy)
+}
 
+fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
+    let (vx, vy) = smooth_look_velocity(dx, dy, sens, invert_y);
     let length = vx.hypot(vy);
     if length <= 0.001 {
         return (0.0, 0.0);
@@ -4221,6 +4236,22 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
     // Radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
     let gain = (0.24 + 0.76 * length.min(1.0)) / length;
     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
+}
+
+/// GTA V-style mouse flight stick: the same velocity filter and 40 ms
+/// auto-centre as the right-stick camera path, but a linear deflection
+/// (tiny 0.02 dead zone, then proportional up to full stick) instead of the
+/// 0.24 radial dead-zone lift used for camera aiming. A small movement gives a
+/// small stick push, a faster one a larger push, and stopping returns to
+/// neutral — a virtual joystick that recentres itself.
+fn smooth_flight_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
+    let (vx, vy) = smooth_look_velocity(dx, dy, sens, invert_y);
+    let length = vx.hypot(vy);
+    if length <= 0.02 {
+        return (0.0, 0.0);
+    }
+    let magnitude = ((length - 0.02) / (1.0 - 0.02)).min(1.0);
+    (vx / length * magnitude, vy / length * magnitude)
 }
 
 /// VODKA-style positional 360-degree virtual right stick for auto-detected
@@ -4470,7 +4501,9 @@ static DRAG_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
 enum FlightMouse {
     /// The mouse turns the camera; flight keys fly the aircraft.
     Off,
-    /// Classic LMB mode: mouse pitch / roll on the left stick.
+    /// GTA V-style mouse virtual stick: while `flight_engage` (Mouse1) is held
+    /// the mouse pitches / rolls the plane on the left stick with auto-centre;
+    /// released, the mouse turns the camera again.
     Stick,
     /// TrueKeys-style plane stick: mouse pitch / yaw (rudder), keyboard roll.
     Plane,
@@ -4479,7 +4512,9 @@ enum FlightMouse {
 impl FlightMouse {
     fn parse(text: &str) -> FlightMouse {
         match text.trim().to_ascii_lowercase().as_str() {
-            "1" | "on" | "true" | "yes" | "stick" | "pitch_roll" => FlightMouse::Stick,
+            "1" | "on" | "true" | "yes" | "stick" | "pitch_roll" | "gta5" | "gta_v" | "gta5_pc" => {
+                FlightMouse::Stick
+            }
             "2" | "plane" | "rudder" | "pitch_rudder" => FlightMouse::Plane,
             _ => FlightMouse::Off,
         }
@@ -4503,6 +4538,14 @@ impl FlightMouse {
 }
 
 static FLIGHT_MOUSE: AtomicU8 = AtomicU8::new(0);
+/// True while GTA V mouse flight is being held in the pilot's seat (Mouse1
+/// down, not looking around). The vehicle camera then forces its auto-center
+/// on so the chase camera follows behind the aircraft as in GTA V.
+static GTA5_MOUSE_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn gta5_mouse_flight_engaged() -> bool {
+    GTA5_MOUSE_FLIGHT.load(Ordering::Relaxed)
+}
 
 /// Where the puzzle drag has put each stick (raw, before the dead-zone clear).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -4687,7 +4730,14 @@ fn drag_range() -> f32 {
 }
 
 /// `eval_buttons` in the pilot's seat: keys bound to flying do that only.
-fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active: bool) -> u32 {
+///
+/// During actual flight gameplay only the menu, view, exit-vehicle (Y) and
+/// look-behind (right-stick click) pad buttons from ordinary on-foot binds
+/// survive. Other on-foot actions must not leak into aircraft controls: in
+/// the GTA V layout cover (Q -> RB) would otherwise fire, reload (R -> B)
+/// would yaw right, and crouch (Ctrl -> L3) would toggle the landing gear.
+/// With a menu, map or wheel open, the full pad buttons stay available.
+fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active: bool, ui_open: bool) -> u32 {
     let mut free = Bindings {
         buttons: cfg.buttons.iter().copied().filter(|&(vk, _)| !cfg.flight.claims(vk)).collect(),
         focus_vks: cfg.focus_vks.iter().copied().filter(|&vk| !cfg.flight.claims(vk)).collect(),
@@ -4701,7 +4751,12 @@ fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active
         }
     }
     free.walk_vks.clear();
-    eval_buttons(&free, keys, mb_free, false, false, direct_active)
+    let out = eval_buttons(&free, keys, mb_free, false, false, direct_active);
+    if ui_open {
+        out
+    } else {
+        out & (MENU | VIEW | Y | RIGHT_STICK)
+    }
 }
 
 /// The pilot's-seat keys on the pad the game's aircraft read (RT / LT throttle
@@ -4719,6 +4774,7 @@ fn apply_flight_overrides(
     left_x: &mut f32,
     left_y: &mut f32,
     mouse: Option<(f32, f32)>,
+    gta5_mouse_fire: bool,
 ) {
     let f = &cfg.flight;
     let held = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
@@ -4756,7 +4812,7 @@ fn apply_flight_overrides(
             *buttons |= B;
         }
     }
-    if held(&f.fire) > 0.0 {
+    if held(&f.fire) > 0.0 || (gta5_mouse_fire && mb & MB_RIGHT != 0) {
         *buttons |= RIGHT_SHOULDER;
     }
     if held(&f.gear) > 0.0 {
@@ -4811,10 +4867,25 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     } else {
         FlightMouse::Off
     };
-    // TrueKeys-style: holding the look key gives the mouse back to the camera
-    // for that frame; releasing it returns to steering the aircraft.
+    // Holding the look key gives the mouse back to the camera for that frame;
+    // releasing it returns to steering the aircraft.
     let flight_look_held = flight_mode != FlightMouse::Off && any_bound_vk_held(keys, mb, &cfg.flight.look);
-    let flight_mouse = matches!(flight_mode, FlightMouse::Stick | FlightMouse::Plane) && !flight_look_held;
+    // GTA V mouse flight is held, not always on: with Mouse1 (flight_engage)
+    // down the mouse pitches / rolls the plane; released, the mouse turns the
+    // camera again. If no engage key is configured, fall back to Mouse1.
+    // TrueKeys (Plane) stays always-on except while looking around.
+    let engage_held = if cfg.flight.engage.is_empty() {
+        mb & MB_LEFT != 0
+    } else {
+        any_bound_vk_held(keys, mb, &cfg.flight.engage)
+    };
+    let flight_mouse = !flight_look_held
+        && match flight_mode {
+            FlightMouse::Off => false,
+            FlightMouse::Stick => engage_held,
+            FlightMouse::Plane => true,
+        };
+    GTA5_MOUSE_FLIGHT.store(flying && flight_mode == FlightMouse::Stick && flight_mouse, Ordering::Relaxed);
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
@@ -4869,9 +4940,21 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     let invert_y = INVERT_Y.load(Ordering::Relaxed);
     // One filter step per frame: plane steering uses it as yaw/pitch, the old
     // Stick mode as roll/pitch, and the camera path below reuses the result.
-    let mouse_steer = if flight_mouse { Some(smooth_mouse_stick(dx, dy, sens, invert_y)) } else { None };
+    let mouse_steer = if flight_mouse {
+        Some(if flight_mode == FlightMouse::Stick {
+            smooth_flight_stick(dx, dy, sens, invert_y)
+        } else {
+            smooth_mouse_stick(dx, dy, sens, invert_y)
+        })
+    } else {
+        None
+    };
+    let flying_ui = flying
+        && (wheel_open
+            || map_open
+            || !matches!(crate::mousehook::pause_state(), larp_ingame_ui::GamePauseState::Playing));
     let mut buttons = if flying {
-        eval_flight_buttons(&cfg, keys, mb, direct_active)
+        eval_flight_buttons(&cfg, keys, mb, direct_active, flying_ui)
     } else {
         eval_buttons_in_context(&cfg, keys, mb, driving, cinematic, ui_or_wheel, direct_active)
     };
@@ -4903,8 +4986,14 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
             0.0
         }
     };
-    let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
-    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
+    let gta5_flight = flying && flight_mode == FlightMouse::Stick;
+    let (mut left_trigger, mut right_trigger) = if gta5_flight {
+        // GTA V flight: Mouse1 is the mouse-flight hold and Mouse2 fires;
+        // W/S are the throttle triggers, never the mouse buttons.
+        (0.0, 0.0)
+    } else {
+        (bound_trigger(cfg.left_trigger_vk, MB_RIGHT), bound_trigger(cfg.right_trigger_vk, MB_LEFT))
+    };
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
     if !driving && !flying {
@@ -4942,6 +5031,7 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
             &mut left_x,
             &mut left_y,
             if flight_mode == FlightMouse::Plane { mouse_steer } else { None },
+            gta5_flight,
         );
     }
     left_trigger = press_partially(partial_held, level, left_trigger);
@@ -6113,11 +6203,11 @@ mod tests {
     }
 
     fn fly(b: &Bindings, keys: &[KeyState], mb: u32) -> (u32, f32, f32, f32, f32) {
-        let mut buttons = eval_flight_buttons(b, keys, mb, true);
+        let mut buttons = eval_flight_buttons(b, keys, mb, true, false);
         let (mut lt, mut rt) = (0.0, 0.0);
         let mut lx = 0.0;
         let mut ly = 0.0;
-        apply_flight_overrides(b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None);
+        apply_flight_overrides(b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None, false);
         (buttons, lt, rt, lx, ly)
     }
 
@@ -6126,7 +6216,7 @@ mod tests {
         for off in ["0", "off", "false", "", "camera"] {
             assert_eq!(FlightMouse::parse(off), FlightMouse::Off, "{off}");
         }
-        for stick in ["1", "on", "true", "stick", "pitch_roll"] {
+        for stick in ["1", "on", "true", "stick", "pitch_roll", "gta5", "gta_v", "GTA5_PC"] {
             assert_eq!(FlightMouse::parse(stick), FlightMouse::Stick, "{stick}");
         }
         for plane in ["2", "plane", "rudder", "pitch_rudder", " Plane "] {
@@ -6140,11 +6230,11 @@ mod tests {
         let b = build_bindings(&preset_map(Profile::Legacy));
         // (yaw, pitch) from the mouse stick: right yaw -> B, left yaw -> X.
         let fly_mouse = |keys: &[KeyState], mb: u32, yaw: f32, pitch: f32| -> (u32, f32, f32, f32, f32) {
-            let mut buttons = eval_flight_buttons(&b, keys, mb, true);
+            let mut buttons = eval_flight_buttons(&b, keys, mb, true, false);
             let (mut lt, mut rt) = (0.0, 0.0);
             let mut lx = 0.0;
             let mut ly = 0.0;
-            apply_flight_overrides(&b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, Some((yaw, pitch)));
+            apply_flight_overrides(&b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, Some((yaw, pitch)), false);
             (buttons, lt, rt, lx, ly)
         };
         // Mouse right -> rudder right (B), mouse left -> rudder left (X); vertical -> left stick pitch.
@@ -6152,13 +6242,13 @@ mod tests {
         assert_eq!(fly_mouse(&[], 0, -0.8, 0.0).0, X);
         assert_eq!(fly_mouse(&[], 0, 0.0, -0.7).4, -0.7);
         assert_eq!(fly_mouse(&[], 0, 0.0, 0.7).4, 0.7);
-        // Keyboard roll (A / D) still works while the mouse yaws; it is not overwritten.
-        let d = fly_mouse(&[ks(b'D')], 0, 0.8, 0.0);
+        // Keyboard roll (Num4 / Num6 in the GTA V layout) still works while the mouse yaws.
+        let d = fly_mouse(&[ks(0x66)], 0, 0.8, 0.0);
         assert!(d.0 & B != 0, "mouse rudder B");
-        assert_eq!(d.3, 1.0, "D still rolls right");
-        let a = fly_mouse(&[ks(b'A')], 0, -0.8, 0.0);
+        assert_eq!(d.3, 1.0, "Num6 still rolls right");
+        let a = fly_mouse(&[ks(0x64)], 0, -0.8, 0.0);
         assert!(a.0 & X != 0, "mouse rudder X");
-        assert_eq!(a.3, -1.0, "A still rolls left");
+        assert_eq!(a.3, -1.0, "Num4 still rolls left");
         // Fire (Space), gear (G), throttle (W / S) still reach the pad while the mouse steers.
         let all_keys = [ks(0x20), ks(b'G'), ks(b'W'), ks(b'S')];
         let (buttons, lt, rt, lx, ly) = fly_mouse(&all_keys, 0, 0.8, -0.9);
@@ -6170,8 +6260,61 @@ mod tests {
         assert_eq!(ly, -0.9);
         // A bound digital yaw key (full 1.0) still wins over the mouse rudder; the mouse
         // alone gives X / B as checked above.
-        assert_eq!(fly_mouse(&[ks(b'Q')], 0, 0.0, 0.0).0, X);
-        assert_eq!(fly_mouse(&[ks(b'Q')], 0, 0.8, 0.0).0, X);
+        assert_eq!(fly_mouse(&[ks(b'A')], 0, 0.0, 0.0).0, X);
+        assert_eq!(fly_mouse(&[ks(b'A')], 0, 0.8, 0.0).0, X);
+        assert_eq!(fly_mouse(&[ks(b'D')], 0, 0.0, 0.0).0, B);
+    }
+
+    #[test]
+    fn legacy_preset_flies_like_gta_v_pc() {
+        let b = build_bindings(&preset_map(Profile::Legacy));
+        let fly = |keys: &[KeyState], mb: u32| -> (u32, f32, f32, f32, f32) {
+            let mut buttons = eval_flight_buttons(&b, keys, mb, true, false);
+            let (mut lt, mut rt) = (0.0, 0.0);
+            let mut lx = 0.0;
+            let mut ly = 0.0;
+            apply_flight_overrides(&b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None, false);
+            (buttons, lt, rt, lx, ly)
+        };
+        // GTA V PC: W/S throttle (RT/LT), A/D yaw (X/B), Num8/Num5 pitch, Num4/Num6 roll,
+        // Space fire (RB), G landing gear (L3); no leftover on-foot actions on A/D/W/S.
+        assert_eq!((fly(&[ks(b'W')], 0).2, fly(&[ks(b'W')], 0).0), (1.0, 0));
+        assert_eq!((fly(&[ks(b'S')], 0).1, fly(&[ks(b'S')], 0).0), (1.0, 0));
+        assert_eq!(fly(&[ks(b'A')], 0).0, X);
+        assert_eq!(fly(&[ks(b'D')], 0).0, B);
+        assert_eq!(fly(&[ks(0x68)], 0).4, 1.0, "Num8: nose down / stick forward");
+        assert_eq!(fly(&[ks(0x65)], 0).4, -1.0, "Num5: nose up / stick back");
+        assert_eq!(fly(&[ks(0x64)], 0).3, -1.0, "Num4: roll left");
+        assert_eq!(fly(&[ks(0x66)], 0).3, 1.0, "Num6: roll right");
+        assert_eq!(fly(&[ks(0x20)], 0).0, RIGHT_SHOULDER, "Space fires");
+        assert_eq!(fly(&[ks(b'G')], 0).0, LEFT_STICK, "G gear");
+        // Q/E and other on-foot buttons must not leak into aircraft fire/yaw/gear.
+        assert_eq!(fly(&[ks(b'Q')], 0).0, 0, "cover Q no longer fires RB");
+        assert_eq!(fly(&[ks(b'E')], 0).0, 0);
+        assert_eq!(fly(&[ks(b'R')], 0).0, 0, "reload R no longer yaws right");
+        assert_eq!(fly(&[ks(0x11)], 0).0, 0, "Ctrl no longer toggles gear");
+        // GTA V mouse flight: holding Mouse1 steers (never RT); Mouse2 fires RB while
+        // the keyboard throttle keys still work. (The mnk_pad path zeroes the hard
+        // LMB/RMB triggers and passes gta5_flight = true into apply_flight_overrides.)
+        let b_stick = build_bindings(&preset_map(Profile::Legacy));
+        let (mut buttons, mut lt, mut rt, mut lx, mut ly) = (0, 0.0, 0.0, 0.0, 0.0);
+        apply_flight_overrides(&b_stick, &[ks(b'W')], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None, true);
+        assert!(buttons & RIGHT_SHOULDER != 0, "RMB fires RB");
+        assert_eq!((lt, rt), (0.0, 1.0), "LMB does not throttle; W still RT");
+        // Menu / exit / view / look-behind still reach the pad in the pilot seat.
+        assert_eq!(fly(&[ks(0x1B)], 0).0, MENU, "Esc menu");
+        assert_eq!(fly(&[ks(b'F')], 0).0, Y, "F still exits the vehicle");
+        assert_eq!(fly(&[ks(b'V')], 0).0, VIEW, "V view");
+        assert_eq!(fly(&[ks(b'C')], 0).0, RIGHT_STICK, "C look behind");
+        // Mouse3 is the look-around key claimed in the pilot seat (no RS look-behind bit).
+        assert_eq!(b.flight.look, vec![0x04]);
+        assert_eq!(fly(&[], MB_MIDDLE).0, 0);
+    }
+
+    #[test]
+    fn gta_v_flight_stick_is_still_when_the_mouse_rests() {
+        assert_eq!(smooth_flight_stick(0.0, 0.0, 1.5, false), (0.0, 0.0));
+        assert_eq!(smooth_flight_stick(0.0, 0.0, 1.5, true), (0.0, 0.0));
     }
 
     #[test]
@@ -6195,7 +6338,10 @@ mod tests {
         // All VODKA-era keys land on the canonical actions.
         assert_eq!(b.move_up, b'W');
         assert_eq!(b.left_drag_vks, Vec::<u8>::new());
-        assert_eq!(b.flight.fire, vec![0x20, 0x60]);
+        assert_eq!(b.flight.fire, vec![0x20]);
+        assert_eq!(b.flight.engage, vec![0x01], "Mouse1 holds mouse flight");
+        assert_eq!(b.flight.yaw_left, vec![b'A']);
+        assert_eq!(b.flight.yaw_right, vec![b'D']);
         assert_eq!(b.flight.look, vec![0x04], "Mouse3 looks around in the pilot seat");
         // The old raw-alias table now infers Legacy too when no profile is named.
         entries.remove("profile");
@@ -6238,7 +6384,7 @@ mod tests {
         assert_eq!(fly(&b, &[ks(b'G')], 0).0, LEFT_STICK);
         // LMB / RMB keep RT / LT (the triggers mnk_pad sets are not cleared).
         let (mut buttons, mut lt, mut rt, mut lx, mut ly) = (0, 1.0, 1.0, 0.0, 0.0);
-        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None);
+        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly, None, false);
         assert_eq!((lt, rt), (1.0, 1.0));
         // Diagonals: nose up + roll right together.
         let (_, _, _, lx, ly) = fly(&b, &[ks(0x65), ks(0x66)], 0);

@@ -1280,11 +1280,11 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         advanced: false,
         when: When::Now,
         control: Control::Choice,
-        options: &["Off", "Pitch + roll", "Pitch + rudder"],
+        options: &["Off", "GTA V", "TrueKeys"],
         default: 0,
         blurb: [
             "Choose what the mouse does in an aircraft's pilot seat.",
-            "Off: camera. Pitch + roll: old stick. Pitch + rudder: TrueKeys style.",
+            "Off: camera. GTA V: hold Mouse1 to fly. TrueKeys: mouse rudder.",
         ],
     },
     SettingSpec {

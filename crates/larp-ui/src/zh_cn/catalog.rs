@@ -1172,8 +1172,11 @@ pub fn caption(source: &str) -> &str {
         "Aircraft mouse steering" => "飞机鼠标操控",
         "Pitch + roll" => "俯仰 + 滚转",
         "Pitch + rudder" => "俯仰 + 方向舵",
+        "GTA V" => "GTA V（俯仰 + 滚转）",
+        "TrueKeys" => "TrueKeys（俯仰 + 方向舵）",
         "Choose what the mouse does in an aircraft's pilot seat." => "选择在飞机驾驶舱中鼠标的作用。",
-        "Off: camera. Pitch + roll: old stick. Pitch + rudder: TrueKeys style." => "关闭：转动镜头。俯仰 + 滚转：旧版摇杆。俯仰 + 方向舵：TrueKeys 风格。",
+        "Off: camera. GTA V: hold Mouse1 to fly. TrueKeys: mouse rudder." => "关闭：转动镜头。GTA V：按住左键用鼠标飞行。TrueKeys：鼠标俯仰 + 方向舵。",
+        "Aircraft mouse flight (hold)" => "飞机鼠标飞行（按住）",
         _ => source,
     }
 }

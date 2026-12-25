@@ -1251,15 +1251,16 @@ impl LmbConfig {
         ("right_stick_drag", "NONE"),
         ("flight_throttle_up", "W"),
         ("flight_throttle_down", "S"),
-        ("flight_yaw_left", "Q"),
-        ("flight_yaw_right", "E"),
-        ("flight_pitch_down", "SHIFT"),
-        ("flight_pitch_up", "CTRL"),
-        ("flight_roll_left", "NONE"),
-        ("flight_roll_right", "NONE"),
-        ("flight_fire", "SPACE, NUM0"),
+        ("flight_yaw_left", "A"),
+        ("flight_yaw_right", "D"),
+        ("flight_pitch_down", "NUM8"),
+        ("flight_pitch_up", "NUM5"),
+        ("flight_roll_left", "NUM4"),
+        ("flight_roll_right", "NUM6"),
+        ("flight_fire", "SPACE"),
         ("flight_gear", "G"),
         ("flight_look", "MOUSE3"),
+        ("flight_engage", "MOUSE1"),
         ("confirm", "NONE"),
         ("cancel", "NONE"),
         ("pause", "NONE"),
@@ -1789,7 +1790,7 @@ impl LmbConfig {
                 "flight_mouse" => {
                     let v = as_string(&val).trim().to_ascii_lowercase();
                     self.controls.flight_mouse = match v.as_str() {
-                        "stick" | "pitch_roll" | "1" | "on" | "true" => "stick".into(),
+                        "stick" | "pitch_roll" | "gta5" | "gta_v" | "gta5_pc" | "1" | "on" | "true" => "stick".into(),
                         "plane" | "rudder" | "pitch_rudder" | "2" => "plane".into(),
                         _ => "off".into(),
                     };
@@ -3659,14 +3660,18 @@ future_ach_flag = "keep"
         let mut cfg = LmbConfig::default();
         cfg.apply_controls_preset("legacy");
         assert_eq!(cfg.controls.preset, "legacy");
-        assert_eq!(cfg.controls.bindings["flight_fire"], "SPACE, NUM0");
+        assert_eq!(cfg.controls.bindings["flight_fire"], "SPACE");
+        assert_eq!(cfg.controls.bindings["flight_yaw_left"], "A");
+        assert_eq!(cfg.controls.bindings["flight_pitch_down"], "NUM8");
+        assert_eq!(cfg.controls.bindings["flight_roll_right"], "NUM6");
         assert_eq!(cfg.controls.bindings["flight_look"], "MOUSE3");
+        assert_eq!(cfg.controls.bindings["flight_engage"], "MOUSE1");
         assert_eq!(cfg.controls.bindings["cover"], "Q, MOUSE5");
         cfg.controls.flight_mouse = "plane".into();
         let back = LmbConfig::parse(&cfg.serialize()).unwrap();
         assert_eq!(back.controls.preset, "legacy");
         assert_eq!(back.controls.flight_mouse, "plane");
-        assert_eq!(back.controls.bindings["flight_fire"], "SPACE, NUM0");
+        assert_eq!(back.controls.bindings["flight_fire"], "SPACE");
     }
 
 }
